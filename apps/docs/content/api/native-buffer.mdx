@@ -78,14 +78,12 @@ const { size, onPixelSizeChange } = useNativeBufferSize();
 
 Displays a native buffer with no swap chain, no canvas context and no GPU device on the display side.
 It is meant for content that is drawn once or updated now and then; animated content belongs in a [`Canvas`](/api/canvas).
-The view never allocates buffers: you present the buffers you render through its ref, at the size of the view in physical pixels.
-For most views that size is the one `onLayout` reports, multiplied by `PixelRatio.get()`; `onPixelSizeChange` reports the size the native view measures, for the cases where the two differ.
-See [Displaying a buffer](/docs/getting-started/native-buffers#displaying-a-buffer).
+The view never allocates buffers: it reports its size, and you present the buffers you render through its ref.
 
 | Prop | Description |
 | --- | --- |
 | `ref` | A [`NativeBufferViewRef`](#nativebufferviewref) to present buffers with. |
-| `onPixelSizeChange` | Called with `{ width, height }`, the size of the view in physical pixels as the native view measures it, on mount and on every size change. Optional: the size from `onLayout` is enough for most views. See [The exact pixel size](/docs/getting-started/native-buffers#the-exact-pixel-size). |
+| `onPixelSizeChange` | Called with `{ width, height }`, the size of the view in physical pixels, on mount and on every size change. Render at that size for a sharp, 1:1 display. |
 | `resizeMode` | How a buffer whose size differs from the view's is fitted, `"stretch"` by default. See [Resize modes](#resize-modes). |
 | ...`ViewProps` | The props of a React Native `View`. |
 
@@ -125,8 +123,7 @@ useNativeBufferSize(debounceMs?: number): {
 }
 ```
 
-Tracks the pixel size of a `NativeBufferView`, as `onPixelSizeChange` reports it, and settles resizes.
-It is optional: a view of a fixed size, or one sized from `onLayout`, does not need it.
+Tracks the pixel size of a `NativeBufferView` and settles resizes.
 The first size is reported right away; later ones once the view has kept the same size for `debounceMs` (150 by default).
 During an animated resize, the view scales what it already shows meanwhile.
 Pass `onPixelSizeChange` to the view and render a buffer of `size` whenever it changes.
