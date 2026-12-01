@@ -386,4 +386,84 @@ describe("Buffer", () => {
     });
     checkImage(png, "snapshots/buffer.png");
   });
+  it("mapped range written back on unmap", async () => {
+    const result = await client.eval(({ device }) => {
+      const source = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_SRC,
+        mappedAtCreation: true,
+      });
+      // Two disjoint ranges, each written back on unmap()
+      new Uint32Array(source.getMappedRange(0, 8)).set([1, 2]);
+      new Uint32Array(source.getMappedRange(8, 8)).set([3, 4]);
+      source.unmap();
+      const readBuffer = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(source, 0, readBuffer, 0, 16);
+      device.queue.submit([encoder.finish()]);
+      return readBuffer.mapAsync(GPUMapMode.READ).then(() => {
+        const r = Array.from(new Uint32Array(readBuffer.getMappedRange()));
+        readBuffer.unmap();
+        return r;
+      });
+    });
+    expect(result).toEqual([1, 2, 3, 4]);
+  });
+  it("stale mapped range can't reach the buffer", async () => {
+    const result = await client.eval(({ device }) => {
+      const source = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_SRC,
+        mappedAtCreation: true,
+      });
+      const view = new Uint32Array(source.getMappedRange());
+      view.set([1, 2, 3, 4]);
+      source.unmap();
+      // The view is not detached (no JSI API for it), but it must no longer
+      // alias the GPU buffer.
+      view.set([9, 9, 9, 9]);
+      const readBuffer = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(source, 0, readBuffer, 0, 16);
+      device.queue.submit([encoder.finish()]);
+      return readBuffer.mapAsync(GPUMapMode.READ).then(() => {
+        const readView = new Uint32Array(readBuffer.getMappedRange());
+        const r = Array.from(readView);
+        readBuffer.unmap();
+        source.destroy();
+        readBuffer.destroy();
+        // Writing through views of destroyed buffers must be harmless
+        view[0] = 7;
+        readView[0] = 7;
+        return { r, stale: [view[0], readView[0]] };
+      });
+    });
+    expect(result.r).toEqual([1, 2, 3, 4]);
+    expect(result.stale).toEqual([7, 7]);
+  });
+  it("overlapping mapped ranges throw", async () => {
+    const result = await client.eval(({ device }) => {
+      const buffer = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_SRC,
+        mappedAtCreation: true,
+      });
+      buffer.getMappedRange(0, 8);
+      let threw = false;
+      try {
+        buffer.getMappedRange(4, 8);
+      } catch (e) {
+        threw = true;
+      }
+      buffer.unmap();
+      return threw;
+    });
+    expect(result).toBe(true);
+  });
 });

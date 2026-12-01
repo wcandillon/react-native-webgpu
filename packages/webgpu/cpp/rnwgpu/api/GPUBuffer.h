@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -74,6 +75,9 @@ private:
   wgpu::Buffer _instance;
   std::shared_ptr<async::RuntimeContext> _async;
   std::string _label;
+  // A range handed out by getMappedRange(). `buffer` is a shadow copy owned by
+  // us (and by the JS ArrayBuffer), never Dawn's mapped pointer: JSI has no way
+  // to detach an ArrayBuffer, so the JS view can outlive unmap()/destroy().
   struct Mapping {
     uint64_t start;
     uint64_t end;
@@ -82,7 +86,12 @@ private:
     }
     std::shared_ptr<ArrayBuffer> buffer;
   };
-  std::vector<Mapping> mappings;
+  // Copies the shadow buffers back into the mapped ranges (write mappings
+  // only). Must be called with _mappingsMutex held, before Unmap().
+  void flushMappings();
+
+  std::mutex _mappingsMutex;
+  std::vector<Mapping> _mappings;
 };
 
 } // namespace rnwgpu

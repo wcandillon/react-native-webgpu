@@ -26,6 +26,18 @@ struct ArrayBuffer : jsi::MutableBuffer {
   size_t _bytesPerElement;
 };
 
+// An ArrayBuffer that owns its storage. Used for GPUBuffer mapped ranges: JS
+// gets memory we own instead of Dawn's mapped pointer, so a view that outlives
+// unmap()/destroy() can never touch freed (or GPU-owned) memory.
+struct OwnedArrayBuffer : ArrayBuffer {
+  explicit OwnedArrayBuffer(size_t size)
+      : ArrayBuffer(nullptr, size, 1), _storage(new uint8_t[size]) {
+    _data = _storage.get();
+  }
+
+  std::unique_ptr<uint8_t[]> _storage;
+};
+
 static std::shared_ptr<ArrayBuffer>
 createArrayBufferFromJSI(jsi::Runtime &runtime,
                          const jsi::ArrayBuffer &arrayBuffer,

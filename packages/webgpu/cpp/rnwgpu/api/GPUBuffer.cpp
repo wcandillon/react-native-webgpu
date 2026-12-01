@@ -1,5 +1,6 @@
 #include "GPUBuffer.h"
 
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -14,12 +15,17 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
 
   uint64_t start = offset;
   uint64_t end = offset + s;
-  // for (auto& mapping : mappings_) {
-  //     if (mapping.Intersects(start, end)) {
-  //         Errors::OperationError(env).ThrowAsJavaScriptException();
-  //         return {};
-  //     }
-  // }
+
+  std::lock_guard<std::mutex> lock(_mappingsMutex);
+  // Each range gets its own shadow copy, so overlapping ranges would write
+  // conflicting data back on unmap(). The spec forbids them anyway.
+  for (auto &mapping : _mappings) {
+    if (mapping.Intersects(start, end)) {
+      throw std::runtime_error(
+          "OperationError: getMappedRange() overlaps a range that is already "
+          "mapped");
+    }
+  }
 
   auto *ptr =
       (_instance.GetUsage() & wgpu::BufferUsage::MapWrite)
@@ -28,14 +34,39 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
   if (!ptr) {
     throw std::runtime_error("Failed to get getMappedRange");
   }
-  auto array_buffer = std::make_shared<ArrayBuffer>(ptr, s, 1);
-  // TODO(crbug.com/dawn/1135): Ownership here is the wrong way around.
-  // mappings_.emplace_back(Mapping{start, end,
-  // Napi::Persistent(array_buffer)});
+
+  // Hand JS a copy rather than Dawn's pointer. JSI cannot detach an
+  // ArrayBuffer, so the JS view stays usable after unmap()/destroy(), when
+  // Dawn's pointer is either GPU-owned or freed. The copy is written back in
+  // unmap().
+  auto array_buffer = std::make_shared<OwnedArrayBuffer>(s);
+  memcpy(array_buffer->data(), ptr, s);
+  _mappings.push_back(Mapping{start, end, array_buffer});
   return array_buffer;
 }
 
-void GPUBuffer::destroy() { _instance.Destroy(); }
+void GPUBuffer::flushMappings() {
+  for (auto &mapping : _mappings) {
+    // Ask Dawn again rather than keeping the pointer from getMappedRange():
+    // it returns null if the buffer is no longer mapped (e.g. the device was
+    // destroyed) or is mapped for reading, in which case there is nothing to
+    // write back.
+    auto *ptr =
+        _instance.GetMappedRange(mapping.start, mapping.end - mapping.start);
+    if (ptr) {
+      memcpy(ptr, mapping.buffer->data(), mapping.end - mapping.start);
+    }
+  }
+}
+
+void GPUBuffer::destroy() {
+  {
+    // destroy() discards the mapped data, nothing to write back.
+    std::lock_guard<std::mutex> lock(_mappingsMutex);
+    _mappings.clear();
+  }
+  _instance.Destroy();
+}
 
 async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
                                            uint64_t modeIn,
@@ -90,7 +121,12 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
       });
 }
 
-void GPUBuffer::unmap() { _instance.Unmap(); }
+void GPUBuffer::unmap() {
+  std::lock_guard<std::mutex> lock(_mappingsMutex);
+  flushMappings();
+  _mappings.clear();
+  _instance.Unmap();
+}
 
 uint64_t GPUBuffer::getSize() { return _instance.GetSize(); }
 
