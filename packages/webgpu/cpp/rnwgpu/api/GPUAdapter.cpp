@@ -326,7 +326,7 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
             WGPU_DAWN_CACHE_DEVICE_DESCRIPTOR_INIT;
         DawnBlobCache::chain(deviceDesc, blobCache);
         return _instance.RequestDevice(
-            &deviceDesc, wgpu::CallbackMode::WaitAnyOnly,
+            &deviceDesc, wgpu::CallbackMode::AllowSpontaneous,
             [context, resolve, reject, label, creationRuntime,
              deviceLostBinding](wgpu::RequestDeviceStatus status,
                                 wgpu::Device device, wgpu::StringView message) {

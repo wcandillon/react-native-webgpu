@@ -34,6 +34,10 @@ void GPUQueue::submit(
     return;
   }
   _instance.Submit(bufs_size, bufs.data());
+  // The submit ticked the device, with this work still in flight: once
+  // nothing else is submitted for a while, the device is asked again, so
+  // that Dawn frees what the work was using (see DawnEventPump).
+  _ticker->workSubmitted();
   // Now and then, what the pipelines compiled since the last flush added to
   // Dawn's pipeline cache goes to the disk (see
   // GPUDevice::flushPipelineCacheIfDue).
@@ -102,7 +106,7 @@ async::AsyncTaskHandle GPUQueue::onSubmittedWorkDone(jsi::Runtime &runtime) {
       [queue](const async::AsyncTaskHandle::ResolveFunction &resolve,
               const async::AsyncTaskHandle::RejectFunction &reject) {
         return queue.OnSubmittedWorkDone(
-            wgpu::CallbackMode::WaitAnyOnly,
+            wgpu::CallbackMode::AllowSpontaneous,
             [resolve, reject](wgpu::QueueWorkDoneStatus status,
                               wgpu::StringView message) {
               if (status == wgpu::QueueWorkDoneStatus::Success) {
@@ -114,7 +118,8 @@ async::AsyncTaskHandle GPUQueue::onSubmittedWorkDone(jsi::Runtime &runtime) {
                 reject(std::move(error));
               }
             });
-      });
+      },
+      _ticker);
 }
 
 void GPUQueue::copyVideoFrameToTexture(

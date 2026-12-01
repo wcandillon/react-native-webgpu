@@ -20,8 +20,9 @@ class RuntimeContext;
  * Represents a pending asynchronous WebGPU operation that can be converted into
  * a JavaScript Promise.
  *
- * The resolve and reject functions run on any thread (the instance's waiter
- * thread, usually) and never touch JSI: they hand the settling to the owning
+ * The resolve and reject functions run on any thread (whichever one Dawn
+ * completes the operation on) and never touch JSI: they hand the settling to
+ * the owning
  * RuntimeContext, which runs it on its runtime's own thread (see
  * RuntimeContext::post).
  */

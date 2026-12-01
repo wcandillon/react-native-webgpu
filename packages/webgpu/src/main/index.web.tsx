@@ -1,6 +1,7 @@
 import "./installNative";
 
 export * from "../Canvas";
+export * from "../NativeBufferView";
 export * from "../Offscreen";
 export * from "../WebGPUViewNativeComponent";
 export * from "../hooks";

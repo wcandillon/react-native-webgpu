@@ -40,7 +40,7 @@ async::AsyncTaskHandle GPU::requestAdapter(
        context](const async::AsyncTaskHandle::ResolveFunction &resolve,
                 const async::AsyncTaskHandle::RejectFunction &reject) {
         return _instance.RequestAdapter(
-            &aOptions, wgpu::CallbackMode::WaitAnyOnly,
+            &aOptions, wgpu::CallbackMode::AllowSpontaneous,
             [context, resolve, reject](wgpu::RequestAdapterStatus status,
                                        wgpu::Adapter adapter,
                                        wgpu::StringView message) {
