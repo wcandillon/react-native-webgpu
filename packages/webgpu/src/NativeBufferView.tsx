@@ -9,7 +9,11 @@ import React, {
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
 import NativeBufferViewNative from "./NativeBufferViewNativeComponent";
-import type { GPUSharedFenceState, NativeBuffer } from "./types";
+import type {
+  GPUSharedFenceState,
+  NativeBuffer,
+  NativeBufferWebSource,
+} from "./types";
 
 /**
  * How a {@link NativeBufferView} fits a buffer whose size differs from its
@@ -56,9 +60,13 @@ export interface NativeBufferViewRef {
    * half-written frame. Copy such a frame into a buffer from
    * `createNativeBuffer()` (for instance by drawing it with WebGPU) and
    * present the copy.
+   *
+   * On the web there is no native buffer: `frame` is an `ImageBitmap` or the
+   * canvas a WebGPU context renders into, `done` is ignored, and the view
+   * keeps a copy of the pixels.
    */
   present(
-    frame: NativeBuffer,
+    frame: NativeBuffer | NativeBufferWebSource,
     done?: { fences: GPUSharedFenceState[] } | null,
   ): void;
 }

@@ -104,14 +104,15 @@ When `endAccess()` returns, the work is submitted but may not be done yet: whoev
 ## Displaying a buffer
 
 [`NativeBufferView`](/api/native-buffer#nativebufferview) shows a buffer as a regular React Native view.
-It reports its size in physical pixels, and you present a buffer of that size through its ref:
+It never allocates a buffer: you render one of the size of the view, in physical pixels, and present it through its ref.
+The view takes the props of a `View`, so `onLayout` gives its size in points, which `PixelRatio` turns into pixels:
 
 ```tsx twoslash
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { PixelRatio, type LayoutChangeEvent } from "react-native";
 import {
   createNativeBuffer,
   NativeBufferView,
-  useNativeBufferSize,
   type NativeBufferViewRef,
 } from "react-native-webgpu";
 declare const device: GPUDevice;
@@ -119,10 +120,22 @@ declare function render(texture: GPUTexture): void;
 // ---cut---
 export const Thumbnail = () => {
   const ref = useRef<NativeBufferViewRef>(null);
-  const { size, onPixelSizeChange } = useNativeBufferSize();
+  // The size of the view in physical pixels
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    const { layout } = event.nativeEvent;
+    const width = Math.round(layout.width * PixelRatio.get());
+    const height = Math.round(layout.height * PixelRatio.get());
+    setSize((previous) =>
+      previous.width === width && previous.height === height
+        ? previous
+        : { width, height },
+    );
+  }, []);
 
   useEffect(() => {
-    if (!size || !ref.current) {
+    if (size.width === 0 || size.height === 0 || !ref.current) {
       return;
     }
     const frame = createNativeBuffer(size.width, size.height);
@@ -141,15 +154,58 @@ export const Thumbnail = () => {
   return (
     <NativeBufferView
       ref={ref}
-      onPixelSizeChange={onPixelSizeChange}
+      onLayout={onLayout}
       style={{ width: 96, height: 96 }}
     />
   );
 };
 ```
 
+A view whose size is fixed needs no event at all: `PixelRatio.getPixelSizeForLayoutSize(96)` is the size of its buffer, known before the view mounts.
+This is also how a buffer shown by several views is sized, since each view keeps its own reference on what it is presented.
+
 `present()` returns right away. The view waits for the fences off the main thread and shows the buffer on the next vsync after they signal.
 Until the producer catches up with a resize, the view scales the buffer it has according to its [`resizeMode`](/api/native-buffer#resize-modes).
+
+### The exact pixel size
+
+The size computed from `onLayout` is the size of the view in almost every case, and a buffer that is off by a pixel is scaled by that pixel.
+Two cases call for the size the native view itself measures, which `onPixelSizeChange` reports as whole physical pixels:
+
+- **A 1:1 display that has to hold.** The layout rounds the edges of a view to the pixel grid; `onPixelSizeChange` reports the result, with no arithmetic on your side.
+- **A window on another display.** `PixelRatio.get()` is the density of the main screen. A window on a display of another density (an external screen, some foldables, a Mac) has a different pixel size for the same layout.
+
+[`useNativeBufferSize()`](/api/native-buffer#usenativebuffersize) wraps the event and settles resizes: it reports the first size right away, and a new one once the view has kept it for 150 ms.
+
+```tsx twoslash
+import React, { useRef } from "react";
+import {
+  NativeBufferView,
+  useNativeBufferSize,
+  type NativeBufferViewRef,
+} from "react-native-webgpu";
+// ---cut---
+export const Thumbnail = () => {
+  const ref = useRef<NativeBufferViewRef>(null);
+  // null until the view reports its size
+  const { size, onPixelSizeChange } = useNativeBufferSize();
+  // ...render a buffer of `size` and present it, as above
+  return (
+    <NativeBufferView
+      ref={ref}
+      onPixelSizeChange={onPixelSizeChange}
+      style={{ flex: 1 }}
+    />
+  );
+};
+```
+
+With `onLayout`, a view that is resized by an animation gets a new size on every frame: settle it the same way before allocating a buffer, or let the view scale the buffer it has until the animation ends.
+
+### On the web
+
+`NativeBufferView` renders on React Native Web too, as a `<canvas>` that keeps a copy of what it is presented.
+There is no native buffer there: present an `ImageBitmap` or the canvas a WebGPU context renders into. See [Web](/api/native-buffer#web).
 
 ### NativeBufferView or Canvas?
 

@@ -78,12 +78,14 @@ const { size, onPixelSizeChange } = useNativeBufferSize();
 
 Displays a native buffer with no swap chain, no canvas context and no GPU device on the display side.
 It is meant for content that is drawn once or updated now and then; animated content belongs in a [`Canvas`](/api/canvas).
-The view never allocates buffers: it reports its size, and you present the buffers you render through its ref.
+The view never allocates buffers: you present the buffers you render through its ref, at the size of the view in physical pixels.
+For most views that size is the one `onLayout` reports, multiplied by `PixelRatio.get()`; `onPixelSizeChange` reports the size the native view measures, for the cases where the two differ.
+See [Displaying a buffer](/docs/getting-started/native-buffers#displaying-a-buffer).
 
 | Prop | Description |
 | --- | --- |
 | `ref` | A [`NativeBufferViewRef`](#nativebufferviewref) to present buffers with. |
-| `onPixelSizeChange` | Called with `{ width, height }`, the size of the view in physical pixels, on mount and on every size change. Render at that size for a sharp, 1:1 display. |
+| `onPixelSizeChange` | Called with `{ width, height }`, the size of the view in physical pixels as the native view measures it, on mount and on every size change. Optional: the size from `onLayout` is enough for most views. See [The exact pixel size](/docs/getting-started/native-buffers#the-exact-pixel-size). |
 | `resizeMode` | How a buffer whose size differs from the view's is fitted, `"stretch"` by default. See [Resize modes](#resize-modes). |
 | ...`ViewProps` | The props of a React Native `View`. |
 
@@ -123,10 +125,35 @@ useNativeBufferSize(debounceMs?: number): {
 }
 ```
 
-Tracks the pixel size of a `NativeBufferView` and settles resizes.
+Tracks the pixel size of a `NativeBufferView`, as `onPixelSizeChange` reports it, and settles resizes.
+It is optional: a view of a fixed size, or one sized from `onLayout`, does not need it.
 The first size is reported right away; later ones once the view has kept the same size for `debounceMs` (150 by default).
 During an animated resize, the view scales what it already shows meanwhile.
 Pass `onPixelSizeChange` to the view and render a buffer of `size` whenever it changes.
+
+### Web
+
+On the web there is no native buffer to share with the compositor, so the view is a `<canvas>` that keeps a copy of what it is presented.
+`present()` takes an `ImageBitmap`, or the canvas a WebGPU context renders into (an `OffscreenCanvas` or a `<canvas>`), instead of a `NativeBuffer`:
+
+```tsx
+const canvas = new OffscreenCanvas(size.width, size.height);
+const context = canvas.getContext("webgpu")!;
+context.configure({
+  device,
+  format: navigator.gpu.getPreferredCanvasFormat(),
+  alphaMode: "premultiplied",
+});
+render(context.getCurrentTexture()); // encode passes and submit
+ref.current.present(canvas);
+```
+
+The props, the resize modes, `onPixelSizeChange` and `useNativeBufferSize()` work as on native. What differs:
+
+- **The view copies the pixels.** The source stays yours: close the bitmap, draw the canvas again or present it to other views right after the call.
+- **No fences.** The browser orders the copy after the GPU work that wrote the source, and the second argument of `present()` is ignored.
+- **No native buffer.** `createNativeBuffer()` and `importSharedTextureMemory()` are native only: render into a canvas of your own, as above.
+- **8 bits per channel, sRGB.** The copy goes through a 2D canvas.
 
 ### Platform notes
 

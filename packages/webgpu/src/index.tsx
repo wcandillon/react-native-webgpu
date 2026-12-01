@@ -26,6 +26,7 @@ import type {
   VideoPlayer,
   NativeBuffer,
   NativeBufferPixelFormat,
+  NativeBufferWebSource,
 } from "./types";
 
 export * from "./main";
@@ -34,6 +35,7 @@ export { installWebGPU } from "./install";
 export { requestAnimationFrame, cancelAnimationFrame } from "./animationFrame";
 export type {
   NativeBuffer,
+  NativeBufferWebSource,
   VideoPlayer,
   GPUSharedFence,
   GPUSharedFenceDescriptor,
@@ -142,7 +144,8 @@ declare global {
     releaseNativeBufferView: (viewId: number) => void;
     presentNativeBuffer: (
       viewId: number,
-      frame: NativeBuffer,
+      // A NativeBufferWebSource on the web only.
+      frame: NativeBuffer | NativeBufferWebSource,
       done?: { fences: GPUSharedFenceState[] } | null,
     ) => void;
   };
