@@ -3,6 +3,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Unions.h"
@@ -10,6 +11,7 @@
 #include "NativeObject.h"
 
 #include "rnwgpu/async/AsyncTaskHandle.h"
+#include "rnwgpu/async/DeviceTicker.h"
 #include "rnwgpu/async/RuntimeContext.h"
 
 #include "webgpu/webgpu_cpp.h"
@@ -26,9 +28,10 @@ public:
 
   explicit GPUBuffer(wgpu::Buffer instance,
                      std::shared_ptr<async::RuntimeContext> async,
+                     std::shared_ptr<async::DeviceTicker> ticker,
                      std::string label)
       : NativeObject(CLASS_NAME), _instance(instance), _async(async),
-        _label(label) {}
+        _ticker(std::move(ticker)), _label(label) {}
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -73,6 +76,8 @@ public:
 private:
   wgpu::Buffer _instance;
   std::shared_ptr<async::RuntimeContext> _async;
+  // Has the buffer's device asked while a mapAsync() is in flight.
+  std::shared_ptr<async::DeviceTicker> _ticker;
   std::string _label;
   struct Mapping {
     uint64_t start;

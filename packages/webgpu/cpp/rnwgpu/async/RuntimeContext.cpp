@@ -1,22 +1,17 @@
 #include "RuntimeContext.h"
 
-#include <condition_variable>
-#include <cstdint>
-#include <deque>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
-#include <thread>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#if defined(__APPLE__) || defined(__ANDROID__)
-#include <pthread.h>
-#endif
-
 #include <ReactCommon/CallInvoker.h>
 
 #include "AsyncTaskHandle.h"
+#include "DeviceTicker.h"
 #include "WGPULogger.h"
 
 namespace rnwgpu::async {
@@ -28,8 +23,8 @@ struct RuntimeData {
 constexpr const char *TAG = "RuntimeContext";
 
 // The main JS runtime and its CallInvoker, registered on install (again
-// after a reload) on the JS thread, and read from any thread: the waiter
-// thread posts through them.
+// after a reload) on the JS thread, and read from any thread: whichever
+// thread Dawn completes an operation on posts through them.
 std::mutex sMainMutex;
 jsi::Runtime *sMainRuntime = nullptr;
 std::shared_ptr<facebook::react::CallInvoker> sMainInvoker;
@@ -56,65 +51,42 @@ void logException(const char *what, const std::exception_ptr &error) {
   }
 }
 
-/**
- * The thread waiting on the futures of one instance: one future at a time,
- * in the order they were handed over, in Instance::WaitAny, which sleeps
- * until the GPU or Dawn's worker is done and then runs the callback. Never
- * destroyed: the instance it retains is shared by every runtime, and a
- * future may be outstanding during process teardown.
- */
-class Waiter {
+// An operation's hold on the polling of its device (see DeviceTicker), which
+// ends when its Dawn callback has settled the promise, on whichever thread
+// that is, and at the latest when the callback goes.
+class Polling {
 public:
-  static Waiter &forInstance(const wgpu::Instance &instance) {
-    static std::mutex registryMutex;
-    static std::unordered_map<WGPUInstance, Waiter *> registry;
-    std::lock_guard<std::mutex> lock(registryMutex);
-    auto &slot = registry[instance.Get()];
-    if (slot == nullptr) {
-      slot = new Waiter(instance);
-    }
-    return *slot;
-  }
-
-  void enqueue(wgpu::Future future) {
+  // Has the device polled, unless the operation is over already.
+  void start(const std::shared_ptr<DeviceTicker> &ticker) {
+    std::shared_ptr<void> token;
     {
       std::lock_guard<std::mutex> lock(_mutex);
-      _futures.push_back(future);
+      if (_finished) {
+        return;
+      }
     }
-    _condition.notify_one();
+    // Outside the lock: the pump is asked, and the callback may run
+    // meanwhile.
+    token = ticker->operationStarted();
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (!_finished) {
+      _token = std::move(token);
+    }
+  }
+
+  void finish() {
+    std::shared_ptr<void> token;
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      _finished = true;
+      token.swap(_token);
+    }
   }
 
 private:
-  explicit Waiter(wgpu::Instance instance) : _instance(std::move(instance)) {
-    std::thread([this]() { run(); }).detach();
-  }
-
-  void run() {
-#if defined(__APPLE__)
-    pthread_setname_np("RNWebGPU Waiter");
-#elif defined(__ANDROID__)
-    pthread_setname_np(pthread_self(), "RNWebGPU Waiter");
-#endif
-    for (;;) {
-      wgpu::Future future;
-      {
-        std::unique_lock<std::mutex> lock(_mutex);
-        _condition.wait(lock, [this]() { return !_futures.empty(); });
-        future = _futures.front();
-        _futures.pop_front();
-      }
-      auto status = _instance.WaitAny(future, UINT64_MAX);
-      if (status != wgpu::WaitStatus::Success) {
-        Logger::logToConsole("[%s] WaitAny failed with status %d", TAG,
-                             static_cast<int>(status));
-      }
-    }
-  }
-
-  wgpu::Instance _instance;
   std::mutex _mutex;
-  std::condition_variable _condition;
-  std::deque<wgpu::Future> _futures;
+  bool _finished = false;
+  std::shared_ptr<void> _token;
 };
 } // namespace
 
@@ -201,7 +173,9 @@ bool RuntimeContext::canSettle() const {
   return false;
 }
 
-AsyncTaskHandle RuntimeContext::postTask(const TaskCallback &callback) {
+AsyncTaskHandle
+RuntimeContext::postTask(const TaskCallback &callback,
+                         const std::shared_ptr<DeviceTicker> &ticker) {
   if (!canSettle()) {
     throw std::runtime_error("Nothing can settle a promise on this runtime: "
                              "react-native-webgpu is not installed on it.");
@@ -221,10 +195,25 @@ AsyncTaskHandle RuntimeContext::postTask(const TaskCallback &callback) {
 
   auto resolve = handle.createResolveFunction();
   auto reject = handle.createRejectFunction();
+  std::shared_ptr<Polling> polling;
+  if (ticker != nullptr) {
+    // The two functions end the polling too: Dawn's callback calls one of
+    // them, and nothing is left to learn about the operation then.
+    polling = std::make_shared<Polling>();
+    resolve = [polling, resolve = std::move(resolve)](
+                  AsyncTaskHandle::ValueFactory factory) {
+      resolve(std::move(factory));
+      polling->finish();
+    };
+    reject = [polling, reject = std::move(reject)](std::string reason) {
+      reject(std::move(reason));
+      polling->finish();
+    };
+  }
   try {
     auto future = callback(resolve, reject);
-    if (future.has_value()) {
-      awaitFuture(*future);
+    if (future.has_value() && !complete(*future) && polling != nullptr) {
+      polling->start(ticker);
     }
   } catch (const std::exception &exception) {
     reject(exception.what());
@@ -234,20 +223,17 @@ AsyncTaskHandle RuntimeContext::postTask(const TaskCallback &callback) {
   return handle;
 }
 
-void RuntimeContext::awaitFuture(wgpu::Future future) {
-  // Complete already (requestAdapter, popErrorScope, a lost device): the
-  // callback runs here, and nothing waits.
-  if (_instance.WaitAny(future, 0) == wgpu::WaitStatus::Success) {
-    return;
-  }
-  Waiter::forInstance(_instance).enqueue(future);
+bool RuntimeContext::complete(wgpu::Future future) {
+  // The zero timeout never waits. A future Dawn no longer knows is one
+  // whose callback has run, here or on another thread: Success too.
+  return _instance.WaitAny(future, 0) == wgpu::WaitStatus::Success;
 }
 
 void RuntimeContext::onTaskSettled() {
   _outstanding.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-void RuntimeContext::post(Job job) {
+void RuntimeContext::post(Job job, Wake wake) {
   switch (_kind) {
   case Kind::Main: {
     auto invoker = mainInvokerSlot();
@@ -263,7 +249,7 @@ void RuntimeContext::post(Job job) {
       std::lock_guard<std::mutex> lock(_mailboxMutex);
       _mailbox.push_back(std::move(job));
     }
-    if (_kind == Kind::UI) {
+    if (_kind == Kind::UI && wake == Wake::Yes) {
       wakeUI();
     }
     return;

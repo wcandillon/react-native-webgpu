@@ -18,6 +18,7 @@
 #include "NativeObject.h"
 
 #include "rnwgpu/async/AsyncTaskHandle.h"
+#include "rnwgpu/async/DeviceTicker.h"
 #include "rnwgpu/async/RuntimeContext.h"
 
 #include "webgpu/webgpu_cpp.h"
@@ -75,6 +76,8 @@ public:
                      std::shared_ptr<async::RuntimeContext> async,
                      std::string label, Origin origin)
       : NativeObject(CLASS_NAME), _instance(instance), _async(async),
+        _ticker(std::make_shared<async::DeviceTicker>(
+            instance, async, origin == Origin::Requested)),
         _label(label), _origin(origin) {}
 
   ~GPUDevice() override {
@@ -377,6 +380,9 @@ private:
 
   wgpu::Device _instance;
   std::shared_ptr<async::RuntimeContext> _async;
+  // Has the device asked about its work in flight, shared with its queue and
+  // its buffers.
+  std::shared_ptr<async::DeviceTicker> _ticker;
   std::string _label;
   const Origin _origin;
   // device.queue is [SameObject]: made on the first read, then returned on

@@ -10,6 +10,7 @@
 #include "NativeObject.h"
 
 #include "rnwgpu/async/AsyncTaskHandle.h"
+#include "rnwgpu/async/DeviceTicker.h"
 #include "rnwgpu/async/RuntimeContext.h"
 
 #include "webgpu/webgpu_cpp.h"
@@ -35,11 +36,13 @@ public:
 
   explicit GPUQueue(wgpu::Device device, wgpu::Queue instance,
                     std::shared_ptr<async::RuntimeContext> async,
+                    std::shared_ptr<async::DeviceTicker> ticker,
                     std::shared_ptr<VideoFrameBlit> videoFrameBlit,
                     std::string label, std::weak_ptr<GPUDevice> deviceHost)
       : NativeObject(CLASS_NAME), _device(device), _instance(instance),
-        _async(async), _videoFrameBlit(std::move(videoFrameBlit)),
-        _label(label), _deviceHost(std::move(deviceHost)) {}
+        _async(async), _ticker(std::move(ticker)),
+        _videoFrameBlit(std::move(videoFrameBlit)), _label(label),
+        _deviceHost(std::move(deviceHost)) {}
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -104,6 +107,9 @@ private:
   wgpu::Device _device;
   wgpu::Queue _instance;
   std::shared_ptr<async::RuntimeContext> _async;
+  // Has the device asked while onSubmittedWorkDone() is in flight, and a
+  // while after the last submit().
+  std::shared_ptr<async::DeviceTicker> _ticker;
   std::shared_ptr<VideoFrameBlit> _videoFrameBlit;
   std::string _label;
   // The device's wrapper, which submit() has flush its pipeline cache now and
