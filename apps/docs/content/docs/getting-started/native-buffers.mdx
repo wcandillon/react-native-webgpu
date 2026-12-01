@@ -151,6 +151,14 @@ export const Thumbnail = () => {
 `present()` returns right away. The view waits for the fences off the main thread and shows the buffer on the next vsync after they signal.
 Until the producer catches up with a resize, the view scales the buffer it has according to its [`resizeMode`](/api/native-buffer#resize-modes).
 
+A view of a fixed size needs no event: `PixelRatio.getPixelSizeForLayoutSize(96)` is the size of its buffer, known before the view mounts.
+This is also how a buffer shown by several views is sized, since each view keeps its own reference on what it is presented.
+
+### On the web
+
+`NativeBufferView` renders on React Native Web too, as a `<canvas>` that keeps a copy of what it is presented.
+There, the native buffer is a canvas image source, as in `drawImage()`: an `ImageBitmap`, the canvas a WebGPU context renders into, a `VideoFrame`, an image or a video. See [Web](/api/native-buffer#web).
+
 ### NativeBufferView or Canvas?
 
 A [`Canvas`](/api/canvas) has a swap chain: a few buffers it cycles through to show a new frame on every vsync.
