@@ -56,9 +56,14 @@ export interface NativeBufferViewRef {
    * half-written frame. Copy such a frame into a buffer from
    * `createNativeBuffer()` (for instance by drawing it with WebGPU) and
    * present the copy.
+   *
+   * On the web, the native buffer is a canvas image source, as in
+   * `drawImage()`: an `ImageBitmap`, an `OffscreenCanvas`, a `<canvas>`, a
+   * `VideoFrame`, or an image or video element. `done` is ignored, and the
+   * view keeps a copy of the pixels.
    */
   present(
-    frame: NativeBuffer,
+    frame: NativeBuffer | CanvasImageSource,
     done?: { fences: GPUSharedFenceState[] } | null,
   ): void;
 }

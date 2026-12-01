@@ -1,4 +1,8 @@
-import { contextIdToId } from "./utils";
+import {
+  contextIdToId,
+  layoutNativeBufferViewCanvas,
+  nativeBufferViewIdToId,
+} from "./utils";
 
 const fabric = true;
 
@@ -59,6 +63,70 @@ function makeWebGPUCanvasContext(
 }
 
 let nextContextId = 1;
+let nextNativeBufferViewId = 1;
+
+// The size of a canvas image source in pixels, as drawImage() sees it.
+function sizeOfImageSource(source: CanvasImageSource) {
+  if ("displayWidth" in source) {
+    // A VideoFrame
+    return { width: source.displayWidth, height: source.displayHeight };
+  }
+  if (source instanceof HTMLVideoElement) {
+    return { width: source.videoWidth, height: source.videoHeight };
+  }
+  if (source instanceof HTMLImageElement) {
+    return { width: source.naturalWidth, height: source.naturalHeight };
+  }
+  if (source instanceof SVGImageElement) {
+    return {
+      width: source.width.baseVal.value,
+      height: source.height.baseVal.value,
+    };
+  }
+  return { width: source.width, height: source.height };
+}
+
+// The web counterpart of NativeBufferViewRegistry::present. On the web, the
+// native buffer is a canvas image source, as in drawImage(): an ImageBitmap,
+// an OffscreenCanvas, a canvas, a VideoFrame, or an image or video element.
+// The view keeps a copy of its pixels, so the source can be closed, presented
+// to other views or drawn again right after the call. The fences are not
+// needed: the browser orders the copy after the GPU work that wrote the
+// source.
+function presentNativeBuffer(viewId: number, frame: unknown) {
+  const source = frame as CanvasImageSource | null;
+  const { width, height } =
+    source !== null && typeof source === "object"
+      ? sizeOfImageSource(source)
+      : { width: 0, height: 0 };
+  if (source === null || !(width > 0) || !(height > 0)) {
+    throw new Error(
+      "presentNativeBuffer: on the web, the frame is a canvas image source " +
+        "(an ImageBitmap, a canvas, a VideoFrame, an image or a video) that " +
+        "has a size",
+    );
+  }
+  const canvas = document.getElementById(
+    nativeBufferViewIdToId(viewId),
+  ) as HTMLCanvasElement | null;
+  if (!canvas) {
+    // The view is gone: dropped, as on native.
+    return;
+  }
+  // Setting the size clears the canvas, even to the same value.
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const context = canvas.getContext("2d");
+  if (!context) {
+    return;
+  }
+  // Replace the pixels, alpha included, rather than blend over the last ones.
+  context.globalCompositeOperation = "copy";
+  context.drawImage(source, 0, 0, width, height);
+  layoutNativeBufferViewCanvas(canvas);
+}
 
 // @ts-expect-error - polyfill for RNWebGPU native module
 window.RNWebGPU = {
@@ -70,5 +138,11 @@ window.RNWebGPU = {
     makeWebGPUCanvasContext as typeof RNWebGPU.MakeWebGPUCanvasContext,
   // On web the browser owns the canvas/context lifecycle; nothing to retire.
   destroyContext: (_contextId: number) => {},
+  // NativeBufferView: the canvas of the view is the registry entry, and the
+  // DOM owns it.
+  allocateNativeBufferViewId: () => nextNativeBufferViewId++,
+  retainNativeBufferView: (_viewId: number) => {},
+  releaseNativeBufferView: (_viewId: number) => {},
+  presentNativeBuffer,
   fabric,
 };

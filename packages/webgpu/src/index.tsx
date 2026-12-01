@@ -142,7 +142,8 @@ declare global {
     releaseNativeBufferView: (viewId: number) => void;
     presentNativeBuffer: (
       viewId: number,
-      frame: NativeBuffer,
+      // On the web, the native buffer is a canvas image source.
+      frame: NativeBuffer | CanvasImageSource,
       done?: { fences: GPUSharedFenceState[] } | null,
     ) => void;
   };
