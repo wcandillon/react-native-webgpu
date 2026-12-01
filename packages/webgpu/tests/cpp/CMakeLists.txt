@@ -24,7 +24,9 @@ FetchContent_MakeAvailable(googletest)
 add_executable(
   cpp-tests
   DawnBlobCacheTest.cpp
+  DawnEventPumpTest.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnBlobCache.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnEventPump.cpp
 )
 target_include_directories(
   cpp-tests
@@ -33,7 +35,8 @@ target_include_directories(
   ${DAWN_DIR}/include
 )
 target_compile_options(cpp-tests PRIVATE -Wall -Wextra)
-target_link_libraries(cpp-tests PRIVATE GTest::gtest_main)
+find_package(Threads REQUIRED)
+target_link_libraries(cpp-tests PRIVATE GTest::gtest_main Threads::Threads)
 
 enable_testing()
 include(GoogleTest)

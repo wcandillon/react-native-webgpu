@@ -17,8 +17,8 @@ wgpu::Instance createInstance() {
   // used: on Android it only succeeds when librnskia.so is loaded before
   // react-native-webgpu installs (see the RTLD_NOLOAD lookup below), so the
   // native-module init order decides whether the instance is shared.
-  // RNWebGPU.importDevice does not depend on it: an imported device's async
-  // work is waited for on the instance that owns it (see
+  // RNWebGPU.importDevice does not depend on it: Dawn is asked about an
+  // imported device's async work on the instance that owns it (see
   // async::RuntimeContext).
   // Both packages must link the same single Dawn copy (they vendor the same
   // artifact) for the handles they exchange to be meaningful.
@@ -42,12 +42,10 @@ wgpu::Instance createInstance() {
     }
   }
 
-  static const auto kTimedWaitAny = wgpu::InstanceFeatureName::TimedWaitAny;
-  wgpu::InstanceDescriptor instanceDesc{.requiredFeatureCount = 1,
-                                        .requiredFeatures = &kTimedWaitAny};
-
-  wgpu::InstanceLimits limits{.timedWaitAnyMaxCount = 64};
-  instanceDesc.requiredLimits = &limits;
+  // No TimedWaitAny: nothing here waits in Dawn (see DawnEventPump), and
+  // without the feature Dawn turns down a wait with a timeout rather than
+  // letting one hold up the submits of every thread.
+  wgpu::InstanceDescriptor instanceDesc{};
 
   // Expose Dawn's experimental adapter features. Several features needed by
   // our Android external-texture path (YCbCrVulkanSamplers,

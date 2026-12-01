@@ -20,7 +20,7 @@ GPUShaderModule::getCompilationInfo(jsi::Runtime &runtime) {
                const async::AsyncTaskHandle::RejectFunction &reject) {
         auto result = std::make_shared<GPUCompilationInfo>();
         return module.GetCompilationInfo(
-            wgpu::CallbackMode::WaitAnyOnly,
+            wgpu::CallbackMode::AllowSpontaneous,
             [result, resolve,
              reject](wgpu::CompilationInfoRequestStatus status,
                      const wgpu::CompilationInfo *compilationInfo) {

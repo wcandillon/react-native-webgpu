@@ -65,7 +65,8 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
        rangeSize](const async::AsyncTaskHandle::ResolveFunction &resolve,
                   const async::AsyncTaskHandle::RejectFunction &reject) {
         return bufferHandle.MapAsync(
-            mode, resolvedOffset, rangeSize, wgpu::CallbackMode::WaitAnyOnly,
+            mode, resolvedOffset, rangeSize,
+            wgpu::CallbackMode::AllowSpontaneous,
             [resolve, reject](wgpu::MapAsyncStatus status,
                               wgpu::StringView message) {
               switch (status) {
@@ -87,7 +88,8 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
                 break;
               }
             });
-      });
+      },
+      _ticker);
 }
 
 void GPUBuffer::unmap() { _instance.Unmap(); }

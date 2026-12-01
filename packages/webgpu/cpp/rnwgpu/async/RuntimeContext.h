@@ -23,6 +23,8 @@ class CallInvoker;
 
 namespace rnwgpu::async {
 
+class DeviceTicker;
+
 /**
  * How asynchronous WebGPU operations get back to the JS runtime that
  * requested them. One per (JS runtime, Dawn instance), made on first use and
@@ -31,17 +33,22 @@ namespace rnwgpu::async {
  * a device passed to importDevice() can live on another instance, which then
  * gets a context of its own.
  *
- * Waiting: Dawn operations are registered with CallbackMode::WaitAnyOnly, and
- * their futures handed to awaitFuture(). One already complete runs its
- * callback right there; the others go to a thread per instance that sleeps
- * in Instance::WaitAny until the GPU (or Dawn's worker) is done, then runs
- * the callback. Nothing polls meanwhile: neither the JS thread nor anyone
- * else calls ProcessEvents.
+ * Completion: nothing waits in Dawn (see DawnEventPump for why). Dawn
+ * operations are registered with CallbackMode::AllowSpontaneous, so that Dawn
+ * runs their callback as soon as it learns that they are done, on whichever
+ * thread that is: here in postTask() when the operation is complete already
+ * or once its commands are flushed, a Dawn worker (a pipeline compiled), the
+ * thread Metal reports a command buffer's completion on, or any thread that
+ * ticks the device, which a submit does. Where nothing reports the GPU's
+ * completions (Vulkan), the operation's device is ticked until the callback
+ * has run (see DeviceTicker).
  *
- * Settling: a callback runs on the waiter thread (or wherever a non-Dawn
+ * Settling: a callback runs on any of those threads, possibly inside a call
+ * into Dawn and with Dawn's device lock held (or wherever a non-Dawn
  * operation finishes, see GPUQueue::drawElementImageToTexture), so it never
- * touches JSI; it hands a settle action to post(), which runs it on the
- * runtime's own thread. How depends on the runtime:
+ * touches JSI nor Dawn; it hands a settle action to post(), which runs it on
+ * the runtime's own thread. Promises settle in the order their operations
+ * complete. How depends on the runtime:
  *
  * - The main React Native runtime: its CallInvoker (registerMainRuntime).
  * - Any other runtime (the Reanimated UI runtime, createWorkletRuntime, a
@@ -76,7 +83,7 @@ namespace rnwgpu::async {
  *
  * Threading contract: postTask() runs on the runtime's thread (it is the
  * entry point of every async method, called with the calling runtime, see
- * GPUBuffer::mapAsync); awaitFuture() and post() run on any thread.
+ * GPUBuffer::mapAsync); post() runs on any thread.
  */
 class RuntimeContext : public std::enable_shared_from_this<RuntimeContext> {
 public:
@@ -116,21 +123,27 @@ public:
 
   // Starts an asynchronous operation whose promise settles on this runtime:
   // `callback` gets the resolve and reject functions, starts the work, and
-  // returns the Dawn future to wait for, if the work is Dawn's (it is awaited
-  // like awaitFuture does). Called on the runtime's thread. Throws when
-  // nothing could settle the promise (see canSettle).
-  AsyncTaskHandle postTask(const TaskCallback &callback);
+  // returns its Dawn future, if the work is Dawn's. Dawn is asked about the
+  // future once, here (see complete), and `ticker`, the one of the
+  // operation's device, has the device asked from then on until one of the
+  // two functions is called. It may be left out for work that is complete as
+  // soon as it is started (requestAdapter, popErrorScope) and for work that
+  // is not Dawn's. Called on the runtime's thread. Throws when nothing could
+  // settle the promise (see canSettle).
+  AsyncTaskHandle postTask(const TaskCallback &callback,
+                           const std::shared_ptr<DeviceTicker> &ticker = {});
 
   // Whether a job posted here reaches the runtime at all: false on the main
   // runtime before its CallInvoker is registered.
   bool canSettle() const;
 
-  // Has the callback of `future` run: now, when it is complete already, else
-  // on the instance's waiter thread once it is. Any thread.
-  void awaitFuture(wgpu::Future future);
+  // Whether a posted job is worth waking the runtime for, ahead of what it
+  // does by itself. Only the UI runtime knows the difference (see wakeUI):
+  // the main runtime is always reached at once, the others only poll.
+  enum class Wake { Yes, No };
 
   // Runs `job` on this runtime's thread, later, with the runtime. Any thread.
-  void post(Job job);
+  void post(Job job, Wake wake = Wake::Yes);
 
   // Invoked by a settle action once it has run, on the runtime's thread.
   void onTaskSettled();
@@ -140,6 +153,12 @@ private:
 
   static jsi::UUID runtimeDataUUID();
   static Kind kindOf(jsi::Runtime &runtime);
+
+  // Asks Dawn about `future` without waiting, and returns whether it is
+  // complete, its callback run. Dawn submits the commands the future waits
+  // for on the way (the clear of a buffer mapped for the first time, say),
+  // which nothing else would. On the runtime's thread.
+  bool complete(wgpu::Future future);
 
   // False when no tick can run on the runtime: it has no setTimeout, or
   // calling it threw.

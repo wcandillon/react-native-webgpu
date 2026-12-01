@@ -56,6 +56,7 @@ add_library(${PACKAGE_NAME} SHARED
     ../cpp/rnwgpu/api/GPUComputePipeline.cpp
     ../cpp/rnwgpu/api/GPUCanvasContext.cpp
     ../cpp/rnwgpu/DawnBlobCache.cpp
+    ../cpp/rnwgpu/DawnEventPump.cpp
     ../cpp/rnwgpu/GpuPurge.cpp
     ../cpp/rnwgpu/NativeBufferViewRegistry.cpp
     ../cpp/rnwgpu/AnimationFrames.cpp
@@ -64,6 +65,7 @@ add_library(${PACKAGE_NAME} SHARED
     ../cpp/jsi/Promise.cpp
     ../cpp/jsi/JSICache.cpp
     ../cpp/rnwgpu/async/RuntimeContext.cpp
+    ../cpp/rnwgpu/async/DeviceTicker.cpp
     ../cpp/rnwgpu/async/AsyncTaskHandle.cpp
 )
 

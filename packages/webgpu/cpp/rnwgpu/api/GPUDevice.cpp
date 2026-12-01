@@ -264,7 +264,7 @@ GPUDevice::createBuffer(std::shared_ptr<GPUBufferDescriptor> descriptor) {
         "GPUDevice::createBuffer(): Error with GPUBufferDescriptor");
   }
   auto result = _instance.CreateBuffer(&desc);
-  return std::make_shared<GPUBuffer>(result, _async,
+  return std::make_shared<GPUBuffer>(result, _async, _ticker,
                                      descriptor->label.value_or(""));
 }
 
@@ -286,9 +286,9 @@ std::shared_ptr<GPUAdapterInfo> GPUDevice::getAdapterInfo() {
 
 std::shared_ptr<GPUQueue> GPUDevice::getQueue() {
   std::call_once(_queueOnce, [this] {
-    _queue =
-        std::make_shared<GPUQueue>(_instance, _instance.GetQueue(), _async,
-                                   _videoFrameBlit, _label, weak_from_this());
+    _queue = std::make_shared<GPUQueue>(_instance, _instance.GetQueue(), _async,
+                                        _ticker, _videoFrameBlit, _label,
+                                        weak_from_this());
   });
   return _queue;
 }
@@ -562,32 +562,32 @@ async::AsyncTaskHandle GPUDevice::createComputePipelineAsync(
   // thread that requested it (see GPUBuffer::mapAsync).
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
-  return context->postTask([device = _instance, desc, descriptor,
-                            pipelineHolder](
-                               const async::AsyncTaskHandle::ResolveFunction
-                                   &resolve,
-                               const async::AsyncTaskHandle::RejectFunction
-                                   &reject) {
-    (void)descriptor;
-    return device.CreateComputePipelineAsync(
-        &desc, wgpu::CallbackMode::WaitAnyOnly,
-        [pipelineHolder, resolve,
-         reject](wgpu::CreatePipelineAsyncStatus status,
-                 wgpu::ComputePipeline pipeline, wgpu::StringView msg) {
-          if (status == wgpu::CreatePipelineAsyncStatus::Success && pipeline) {
-            pipelineHolder->_instance = pipeline;
-            resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
-              return JSIConverter<std::shared_ptr<GPUComputePipeline>>::toJSI(
-                  runtime, pipelineHolder);
+  return context->postTask(
+      [device = _instance, desc, descriptor,
+       pipelineHolder](const async::AsyncTaskHandle::ResolveFunction &resolve,
+                       const async::AsyncTaskHandle::RejectFunction &reject) {
+        (void)descriptor;
+        return device.CreateComputePipelineAsync(
+            &desc, wgpu::CallbackMode::AllowSpontaneous,
+            [pipelineHolder, resolve,
+             reject](wgpu::CreatePipelineAsyncStatus status,
+                     wgpu::ComputePipeline pipeline, wgpu::StringView msg) {
+              if (status == wgpu::CreatePipelineAsyncStatus::Success &&
+                  pipeline) {
+                pipelineHolder->_instance = pipeline;
+                resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
+                  return JSIConverter<std::shared_ptr<GPUComputePipeline>>::
+                      toJSI(runtime, pipelineHolder);
+                });
+              } else {
+                std::string error = msg.length
+                                        ? std::string(msg.data, msg.length)
+                                        : "Failed to create compute pipeline";
+                reject(std::move(error));
+              }
             });
-          } else {
-            std::string error = msg.length
-                                    ? std::string(msg.data, msg.length)
-                                    : "Failed to create compute pipeline";
-            reject(std::move(error));
-          }
-        });
-  });
+      },
+      _ticker);
 }
 
 async::AsyncTaskHandle GPUDevice::createRenderPipelineAsync(
@@ -609,31 +609,32 @@ async::AsyncTaskHandle GPUDevice::createRenderPipelineAsync(
   // thread that requested it (see GPUBuffer::mapAsync).
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
-  return context->postTask([device = _instance, desc, descriptor,
-                            pipelineHolder](
-                               const async::AsyncTaskHandle::ResolveFunction
-                                   &resolve,
-                               const async::AsyncTaskHandle::RejectFunction
-                                   &reject) {
-    (void)descriptor;
-    return device.CreateRenderPipelineAsync(
-        &desc, wgpu::CallbackMode::WaitAnyOnly,
-        [pipelineHolder, resolve,
-         reject](wgpu::CreatePipelineAsyncStatus status,
-                 wgpu::RenderPipeline pipeline, wgpu::StringView msg) {
-          if (status == wgpu::CreatePipelineAsyncStatus::Success && pipeline) {
-            pipelineHolder->_instance = pipeline;
-            resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
-              return JSIConverter<std::shared_ptr<GPURenderPipeline>>::toJSI(
-                  runtime, pipelineHolder);
+  return context->postTask(
+      [device = _instance, desc, descriptor,
+       pipelineHolder](const async::AsyncTaskHandle::ResolveFunction &resolve,
+                       const async::AsyncTaskHandle::RejectFunction &reject) {
+        (void)descriptor;
+        return device.CreateRenderPipelineAsync(
+            &desc, wgpu::CallbackMode::AllowSpontaneous,
+            [pipelineHolder, resolve,
+             reject](wgpu::CreatePipelineAsyncStatus status,
+                     wgpu::RenderPipeline pipeline, wgpu::StringView msg) {
+              if (status == wgpu::CreatePipelineAsyncStatus::Success &&
+                  pipeline) {
+                pipelineHolder->_instance = pipeline;
+                resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
+                  return JSIConverter<std::shared_ptr<GPURenderPipeline>>::
+                      toJSI(runtime, pipelineHolder);
+                });
+              } else {
+                std::string error = msg.length
+                                        ? std::string(msg.data, msg.length)
+                                        : "Failed to create render pipeline";
+                reject(std::move(error));
+              }
             });
-          } else {
-            std::string error = msg.length ? std::string(msg.data, msg.length)
-                                           : "Failed to create render pipeline";
-            reject(std::move(error));
-          }
-        });
-  });
+      },
+      _ticker);
 }
 
 void GPUDevice::pushErrorScope(wgpu::ErrorFilter filter) {
@@ -653,7 +654,7 @@ async::AsyncTaskHandle GPUDevice::popErrorScope(jsi::Runtime &runtime) {
                                const async::AsyncTaskHandle::RejectFunction
                                    &reject) {
     return device.PopErrorScope(
-        wgpu::CallbackMode::WaitAnyOnly,
+        wgpu::CallbackMode::AllowSpontaneous,
         [resolve, reject](wgpu::PopErrorScopeStatus status,
                           wgpu::ErrorType type, wgpu::StringView message) {
           if (status == wgpu::PopErrorScopeStatus::Error ||
