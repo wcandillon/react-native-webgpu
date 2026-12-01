@@ -1,4 +1,3 @@
-import type { NativeBufferWebSource } from "./types";
 import {
   contextIdToId,
   layoutNativeBufferViewCanvas,
@@ -66,22 +65,45 @@ function makeWebGPUCanvasContext(
 let nextContextId = 1;
 let nextNativeBufferViewId = 1;
 
-// The web counterpart of NativeBufferViewRegistry::present. There is no
-// native buffer on the web: `frame` is an ImageBitmap or a canvas, and the
-// view keeps a copy of its pixels, so the source can be closed, presented to
-// other views or drawn again right after the call. The fences are not needed:
-// the browser orders the copy after the GPU work that wrote the source.
+// The size of a canvas image source in pixels, as drawImage() sees it.
+function sizeOfImageSource(source: CanvasImageSource) {
+  if ("displayWidth" in source) {
+    // A VideoFrame
+    return { width: source.displayWidth, height: source.displayHeight };
+  }
+  if (source instanceof HTMLVideoElement) {
+    return { width: source.videoWidth, height: source.videoHeight };
+  }
+  if (source instanceof HTMLImageElement) {
+    return { width: source.naturalWidth, height: source.naturalHeight };
+  }
+  if (source instanceof SVGImageElement) {
+    return {
+      width: source.width.baseVal.value,
+      height: source.height.baseVal.value,
+    };
+  }
+  return { width: source.width, height: source.height };
+}
+
+// The web counterpart of NativeBufferViewRegistry::present. On the web, the
+// native buffer is a canvas image source, as in drawImage(): an ImageBitmap,
+// an OffscreenCanvas, a canvas, a VideoFrame, or an image or video element.
+// The view keeps a copy of its pixels, so the source can be closed, presented
+// to other views or drawn again right after the call. The fences are not
+// needed: the browser orders the copy after the GPU work that wrote the
+// source.
 function presentNativeBuffer(viewId: number, frame: unknown) {
-  const source = frame as NativeBufferWebSource | null;
-  if (
-    source === null ||
-    typeof source !== "object" ||
-    !(source.width > 0) ||
-    !(source.height > 0)
-  ) {
+  const source = frame as CanvasImageSource | null;
+  const { width, height } =
+    source !== null && typeof source === "object"
+      ? sizeOfImageSource(source)
+      : { width: 0, height: 0 };
+  if (source === null || !(width > 0) || !(height > 0)) {
     throw new Error(
-      "presentNativeBuffer: on the web, the frame is an ImageBitmap, an " +
-        "OffscreenCanvas or a canvas, with a size",
+      "presentNativeBuffer: on the web, the frame is a canvas image source " +
+        "(an ImageBitmap, a canvas, a VideoFrame, an image or a video) that " +
+        "has a size",
     );
   }
   const canvas = document.getElementById(
@@ -92,9 +114,9 @@ function presentNativeBuffer(viewId: number, frame: unknown) {
     return;
   }
   // Setting the size clears the canvas, even to the same value.
-  if (canvas.width !== source.width || canvas.height !== source.height) {
-    canvas.width = source.width;
-    canvas.height = source.height;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
   }
   const context = canvas.getContext("2d");
   if (!context) {
@@ -102,7 +124,7 @@ function presentNativeBuffer(viewId: number, frame: unknown) {
   }
   // Replace the pixels, alpha included, rather than blend over the last ones.
   context.globalCompositeOperation = "copy";
-  context.drawImage(source, 0, 0);
+  context.drawImage(source, 0, 0, width, height);
   layoutNativeBufferViewCanvas(canvas);
 }
 

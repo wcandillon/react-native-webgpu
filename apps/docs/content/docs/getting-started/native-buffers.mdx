@@ -157,7 +157,7 @@ This is also how a buffer shown by several views is sized, since each view keeps
 ### On the web
 
 `NativeBufferView` renders on React Native Web too, as a `<canvas>` that keeps a copy of what it is presented.
-There is no native buffer there: present an `ImageBitmap` or the canvas a WebGPU context renders into. See [Web](/api/native-buffer#web).
+There, the native buffer is a canvas image source, as in `drawImage()`: an `ImageBitmap`, the canvas a WebGPU context renders into, a `VideoFrame`, an image or a video. See [Web](/api/native-buffer#web).
 
 ### NativeBufferView or Canvas?
 

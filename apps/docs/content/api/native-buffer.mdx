@@ -130,8 +130,9 @@ Pass `onPixelSizeChange` to the view and render a buffer of `size` whenever it c
 
 ### Web
 
-On the web there is no native buffer to share with the compositor, so the view is a `<canvas>` that keeps a copy of what it is presented.
-`present()` takes an `ImageBitmap`, or the canvas a WebGPU context renders into (an `OffscreenCanvas` or a `<canvas>`), instead of a `NativeBuffer`:
+On the web, the native buffer is a [canvas image source](https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/drawImage#image), as in `drawImage()`: an `ImageBitmap`, an `OffscreenCanvas`, an `HTMLCanvasElement`, a `VideoFrame`, an `HTMLVideoElement`, an `HTMLImageElement` or an `SVGImageElement`.
+`present()` takes one in place of a `NativeBuffer`, and the view, a `<canvas>`, keeps a copy of its pixels.
+With WebGPU, the source is the canvas the context renders into:
 
 ```tsx
 const canvas = new OffscreenCanvas(size.width, size.height);
@@ -147,9 +148,9 @@ ref.current.present(canvas);
 
 The props, the resize modes, `onPixelSizeChange` and `useNativeBufferSize()` work as on native. What differs:
 
-- **The view copies the pixels.** The source stays yours: close the bitmap, draw the canvas again or present it to other views right after the call.
+- **The view copies the pixels.** The source stays yours: close the bitmap or the frame, draw the canvas again or present it to other views right after the call. A video element is copied as it is at the time of the call: present again for a later frame.
 - **No fences.** The browser orders the copy after the GPU work that wrote the source, and the second argument of `present()` is ignored.
-- **No native buffer.** `createNativeBuffer()` and `importSharedTextureMemory()` are native only: render into a canvas of your own, as above.
+- **No allocation, no import.** `createNativeBuffer()` and `importSharedTextureMemory()` are native only: render into a canvas of your own, as above.
 - **8 bits per channel, sRGB.** The copy goes through a 2D canvas.
 
 ### Platform notes

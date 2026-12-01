@@ -39,12 +39,6 @@ export interface CanvasRef {
 // avoid being mistaken for the spec values ("NV12", "BGRA", …).
 export type NativeBufferPixelFormat = "bgra8" | "nv12";
 
-// What a NativeBufferView presents on the web, where there is no native
-// buffer: an ImageBitmap, or the canvas a WebGPU context renders into. The
-// view copies its pixels, so the source stays yours.
-export type NativeBufferWebSource =
-  ImageBitmap | OffscreenCanvas | HTMLCanvasElement;
-
 // A native, GPU-shareable buffer: a video or camera frame, or a buffer made
 // with createNativeBuffer() to render into and show in a NativeBufferView. It
 // exists without any GPU device; a device imports it to draw into it or to
