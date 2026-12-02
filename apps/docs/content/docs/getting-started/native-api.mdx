@@ -8,6 +8,7 @@ React Native WebGPU implements the WebGPU API as the browser does. Where a platf
 - **[Frame presentation](/docs/getting-started/canvas#frame-presentations):** call `context.present()` after each submit.
 - **[Threading](#threading-model):** WebGPU runs on the JS thread, the UI thread or a worklet runtime.
 - **[Background GPU work on iOS](#background-gpu-work-on-ios):** work submitted in the background is held until the app returns.
+- **[Mapped buffers](#mapped-buffers):** `unmap()` does not detach the `ArrayBuffer` of a mapped range.
 - **[Loading images](#loading-images):** `createImageBitmap` also takes an `ArrayBuffer`.
 - **[High bit depth](#high-bit-depth):** a canvas format with more than 8 bits per channel on each platform.
 - **[Native textures](#native-textures):** camera frames, video frames and native buffers, without a copy.
@@ -49,6 +50,17 @@ const onVideoFrame = () => {
   render();
 };
 ```
+
+## Mapped buffers
+
+In the browser, `unmap()` and `destroy()` detach the `ArrayBuffer` that `getMappedRange()` returned: its length becomes 0.
+Hermes has no way to detach an `ArrayBuffer`, so here it keeps its length and its contents, and is cut off from the buffer instead:
+
+- What you write to it reaches the buffer when you call `unmap()`, as in the browser.
+- A write made after `unmap()` or `destroy()` has no effect on the buffer.
+- What it holds after `unmap()` or `destroy()` is not something to rely on: copy what you need before. A later read mapping of the same buffer may change it.
+
+Code written for the browser behaves the same, as long as it does not count on a detached `ArrayBuffer` being empty.
 
 ## Loading images
 
