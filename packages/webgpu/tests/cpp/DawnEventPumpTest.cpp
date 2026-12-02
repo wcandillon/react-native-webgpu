@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "DawnEventPump.h"
@@ -47,11 +48,14 @@ bool eventually(Predicate predicate,
   return true;
 }
 
-// The number of polls once they have stopped coming.
+// The number of polls once they have stopped coming, or -1 when they keep
+// coming for longer than `timeout`.
 int settled(const std::atomic<int> &polls,
-            milliseconds quiet = milliseconds(60)) {
+            milliseconds quiet = milliseconds(60),
+            milliseconds timeout = milliseconds(5000)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
   int last = polls.load();
-  for (;;) {
+  while (std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(quiet);
     const int now = polls.load();
     if (now == last) {
@@ -59,6 +63,7 @@ int settled(const std::atomic<int> &polls,
     }
     last = now;
   }
+  return -1;
 }
 
 TEST(DawnEventPumpPolicy, IntervalFollowsTheSteps) {
@@ -125,6 +130,36 @@ TEST(DawnEventPump, PollsUntilTheLastOperationIsOver) {
   const int after = settled(polls);
   std::this_thread::sleep_for(milliseconds(50));
   EXPECT_EQ(polls.load(), after);
+}
+
+TEST(DawnEventPump, BacksOffWhileOperationsKeepComing) {
+  // An operation that lasts, and short ones started one after the other
+  // meanwhile (a readback per frame over long GPU work): the polls go by how
+  // long the device has been awaited, not by the latest operation.
+  Policy policy = fastPolicy();
+  policy.awaited = {{
+      {milliseconds(20), milliseconds(1)},
+      {milliseconds(40), milliseconds(1)},
+      {milliseconds(60), milliseconds(1)},
+      {milliseconds(80), milliseconds(1)},
+      {DawnEventPump::Duration::max(), milliseconds(25)},
+  }};
+  DawnEventPump pump(policy);
+  std::atomic<int> polls{0};
+  auto poll = [&polls] {
+    polls++;
+    return true;
+  };
+  auto lasting = pump.operationStarted(kA, poll);
+  std::this_thread::sleep_for(milliseconds(150));
+  const int before = polls.load();
+  for (int i = 0; i < 30; i++) {
+    pump.operationStarted(kA, poll).reset();
+    std::this_thread::sleep_for(milliseconds(10));
+  }
+  // About 300 ms: a poll for each of the 30 operations and one every 25 ms,
+  // where a poll every millisecond would make about 300.
+  EXPECT_LT(polls.load() - before, 100);
 }
 
 TEST(DawnEventPump, KeepsThePollOfASourceItKnows) {
@@ -245,24 +280,37 @@ TEST(DawnEventPump, AsksAboutWorkThatCameDuringAPoll) {
 TEST(DawnEventPump, APollMayStartAndFinishOperations) {
   DawnEventPump pump(fastPolicy());
   std::atomic<int> polls{0};
+  // The token is stored before a poll can end it: the first poll may come
+  // before operationStarted has returned it.
+  std::mutex mutex;
   std::shared_ptr<void> operation;
   std::shared_ptr<void> nested;
   std::atomic<bool> done{false};
-  operation = pump.operationStarted(kA, [&] {
-    // What a Dawn callback run by a tick does: it ends its operation, and
-    // the JS it settles starts others.
-    const int poll = ++polls;
-    if (poll == 1) {
-      nested = pump.operationStarted(kB, [] { return true; });
-      pump.workSubmitted(kA, [] { return true; });
-    } else if (poll == 2) {
-      operation.reset();
-      nested.reset();
-      done = true;
-    }
-    return false;
-  });
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    operation = pump.operationStarted(kA, [&] {
+      // What a Dawn callback run by a tick does: it ends its operation, and
+      // the JS it settles starts others.
+      const int poll = ++polls;
+      if (poll == 1) {
+        nested = pump.operationStarted(kB, [] { return true; });
+        pump.workSubmitted(kA, [] { return true; });
+      } else if (poll == 2) {
+        std::shared_ptr<void> ended;
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          ended.swap(operation);
+        }
+        ended.reset();
+        nested.reset();
+        done = true;
+      }
+      return false;
+    });
+  }
   EXPECT_TRUE(eventually([&done] { return done.load(); }));
+  std::lock_guard<std::mutex> lock(mutex);
+  EXPECT_EQ(operation, nullptr);
 }
 
 TEST(DawnEventPump, DropsAPollOnItsOwnThread) {
