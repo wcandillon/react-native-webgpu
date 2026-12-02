@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,9 +30,10 @@ public:
   explicit GPUBuffer(wgpu::Buffer instance,
                      std::shared_ptr<async::RuntimeContext> async,
                      std::shared_ptr<async::DeviceTicker> ticker,
-                     std::string label)
+                     std::string label, bool mappedAtCreation)
       : NativeObject(CLASS_NAME), _instance(instance), _async(async),
-        _ticker(std::move(ticker)), _label(label) {}
+        _ticker(std::move(ticker)), _label(label),
+        _mappedAtCreation(mappedAtCreation), _writable(mappedAtCreation) {}
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -79,15 +81,38 @@ private:
   // Has the buffer's device asked while a mapAsync() is in flight.
   std::shared_ptr<async::DeviceTicker> _ticker;
   std::string _label;
+
+  // A range handed to script by getMappedRange(), until the next unmap() or
+  // destroy().
+  //
+  // Script never sees Dawn's memory. A JS ArrayBuffer cannot be detached from
+  // here (the web detaches it in unmap()), so a view outlives the mapping, and
+  // Dawn's pointer does not: it may point into a staging buffer that unmap()
+  // frees, or into a buffer that destroy() frees. Each range is therefore a
+  // block of our own, which the ArrayBuffer keeps alive, and the bytes are
+  // copied: from Dawn when the range is handed out, to Dawn in unmap() when
+  // the mapping can be written. Chrome does the same across its process
+  // boundary: the page works on shared memory that the GPU process copies
+  // from and to the mapped buffer
+  // (gpu/command_buffer/service/dawn_service_memory_transfer_service.cc).
   struct Mapping {
     uint64_t start;
     uint64_t end;
-    inline bool Intersects(uint64_t s, uint64_t e) const {
+    std::shared_ptr<ArrayBuffer> block;
+    inline bool intersects(uint64_t s, uint64_t e) const {
       return s < end && e > start;
     }
-    std::shared_ptr<ArrayBuffer> buffer;
   };
-  std::vector<Mapping> mappings;
+  // A buffer can be reached from several runtimes, hence from several threads.
+  // Guards the three members below.
+  std::mutex _mappingsMutex;
+  std::vector<Mapping> _mappings;
+  // From createBuffer({ mappedAtCreation: true }) to the first unmap(): the
+  // buffer holds zeroes, so a range does not need to be read from it.
+  bool _mappedAtCreation;
+  // Whether unmap() writes the ranges to the buffer: the mapping was made at
+  // creation, or with GPUMapMode.WRITE.
+  bool _writable;
 };
 
 } // namespace rnwgpu

@@ -265,7 +265,8 @@ GPUDevice::createBuffer(std::shared_ptr<GPUBufferDescriptor> descriptor) {
   }
   auto result = _instance.CreateBuffer(&desc);
   return std::make_shared<GPUBuffer>(result, _async, _ticker,
-                                     descriptor->label.value_or(""));
+                                     descriptor->label.value_or(""),
+                                     static_cast<bool>(desc.mappedAtCreation));
 }
 
 std::shared_ptr<GPUSupportedLimits> GPUDevice::getLimits() {

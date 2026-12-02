@@ -1,6 +1,8 @@
 #include "GPUBuffer.h"
 
+#include <cstring>
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "Convertors.h"
@@ -9,33 +11,58 @@ namespace rnwgpu {
 
 std::shared_ptr<ArrayBuffer>
 GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
-  auto offset = o.value_or(0);
-  uint64_t s = size.has_value() ? size.value() : (_instance.GetSize() - offset);
+  std::lock_guard<std::mutex> lock(_mappingsMutex);
+  const size_t offset = o.value_or(0);
+  const uint64_t bufferSize = _instance.GetSize();
+  // The rest of the buffer when no size is given.
+  const size_t length =
+      size.has_value()
+          ? size.value()
+          : static_cast<size_t>(offset < bufferSize ? bufferSize - offset : 0);
 
-  uint64_t start = offset;
-  uint64_t end = offset + s;
-  // for (auto& mapping : mappings_) {
-  //     if (mapping.Intersects(start, end)) {
-  //         Errors::OperationError(env).ThrowAsJavaScriptException();
-  //         return {};
-  //     }
-  // }
-
-  auto *ptr =
-      (_instance.GetUsage() & wgpu::BufferUsage::MapWrite)
-          ? _instance.GetMappedRange(offset, s)
-          : const_cast<void *>(_instance.GetConstMappedRange(offset, s));
-  if (!ptr) {
-    throw std::runtime_error("Failed to get getMappedRange");
+  // Dawn validates the range. The const pointer is there for every kind of
+  // mapping; asking for the writable one of a read mapping logs an error.
+  const void *mapped = _instance.GetConstMappedRange(offset, length);
+  if (mapped == nullptr) {
+    throw std::runtime_error(
+        "GPUBuffer.getMappedRange(): the buffer is not mapped, or the range is "
+        "not within the mapped one (its offset must be a multiple of 8 and its "
+        "size a multiple of 4)");
   }
-  auto array_buffer = std::make_shared<ArrayBuffer>(ptr, s, 1);
-  // TODO(crbug.com/dawn/1135): Ownership here is the wrong way around.
-  // mappings_.emplace_back(Mapping{start, end,
-  // Napi::Persistent(array_buffer)});
-  return array_buffer;
+
+  // Dawn accepted the range, so it lies within the buffer and cannot wrap.
+  const uint64_t start = offset;
+  const uint64_t end = start + length;
+  for (const auto &mapping : _mappings) {
+    if (mapping.intersects(start, end)) {
+      throw std::runtime_error(
+          "GPUBuffer.getMappedRange(): the range overlaps one that "
+          "getMappedRange() already returned for this mapping");
+    }
+  }
+
+  // See Mapping: script gets a block of its own, never Dawn's memory.
+  auto block = ArrayBuffer::allocate(length, _mappedAtCreation);
+  if (block == nullptr) {
+    throw std::runtime_error(
+        "GPUBuffer.getMappedRange(): could not allocate the mapped range");
+  }
+  if (!_mappedAtCreation && length > 0) {
+    std::memcpy(block->data(), mapped, length);
+  }
+  _mappings.push_back(Mapping{start, end, block});
+  return block;
 }
 
-void GPUBuffer::destroy() { _instance.Destroy(); }
+void GPUBuffer::destroy() {
+  std::lock_guard<std::mutex> lock(_mappingsMutex);
+  // Nothing is written back to a buffer that is going away. The views keep
+  // their blocks.
+  _mappings.clear();
+  _mappedAtCreation = false;
+  _writable = false;
+  _instance.Destroy();
+}
 
 async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
                                            uint64_t modeIn,
@@ -51,6 +78,16 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
                            : (_instance.GetSize() - offset.value_or(0));
   auto bufferHandle = _instance;
   uint64_t resolvedOffset = offset.value_or(0);
+
+  {
+    // Dawn does not say which kind of mapping a buffer is in. A buffer can
+    // only become mapped from the unmapped state: a call made in any other
+    // state is refused and leaves the mapping as it is.
+    std::lock_guard<std::mutex> lock(_mappingsMutex);
+    if (_instance.GetMapState() == wgpu::BufferMapState::Unmapped) {
+      _writable = mode == wgpu::MapMode::Write;
+    }
+  }
 
   // Post to the CALLING runtime's context, not the one captured at buffer
   // creation (_async): the buffer may have been created on another runtime and
@@ -92,7 +129,28 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
       _ticker);
 }
 
-void GPUBuffer::unmap() { _instance.Unmap(); }
+void GPUBuffer::unmap() {
+  std::lock_guard<std::mutex> lock(_mappingsMutex);
+  if (_writable) {
+    for (const auto &mapping : _mappings) {
+      const size_t length = static_cast<size_t>(mapping.end - mapping.start);
+      if (length == 0) {
+        continue;
+      }
+      // Asked for now rather than remembered: Dawn has no pointer left once
+      // the mapping is gone behind our back (its device was destroyed, say),
+      // and then there is nowhere to write.
+      void *target = _instance.GetMappedRange(mapping.start, length);
+      if (target != nullptr) {
+        std::memcpy(target, mapping.block->data(), length);
+      }
+    }
+  }
+  _mappings.clear();
+  _mappedAtCreation = false;
+  _writable = false;
+  _instance.Unmap();
+}
 
 uint64_t GPUBuffer::getSize() { return _instance.GetSize(); }
 
