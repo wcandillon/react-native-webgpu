@@ -41,8 +41,20 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
     }
   }
 
-  // See Mapping: script gets a block of its own, never Dawn's memory.
-  auto block = ArrayBuffer::allocate(length, _mappedAtCreation);
+  // See Mapping: script gets memory of our own, never Dawn's.
+  std::shared_ptr<ArrayBuffer> block;
+  if (_writable) {
+    // At creation the buffer holds zeroes, and so does a new block.
+    block = ArrayBuffer::allocate(length, _mappedAtCreation);
+  } else {
+    if (_readBlock == nullptr) {
+      _readBlock =
+          ArrayBuffer::allocate(static_cast<size_t>(bufferSize), false);
+    }
+    if (_readBlock != nullptr) {
+      block = ArrayBuffer::slice(_readBlock, offset, length);
+    }
+  }
   if (block == nullptr) {
     throw std::runtime_error(
         "GPUBuffer.getMappedRange(): could not allocate the mapped range");
@@ -59,6 +71,7 @@ void GPUBuffer::destroy() {
   // Nothing is written back to a buffer that is going away. The views keep
   // their blocks.
   _mappings.clear();
+  _readBlock.reset();
   _mappedAtCreation = false;
   _writable = false;
   _instance.Destroy();

@@ -58,7 +58,7 @@ Hermes has no way to detach an `ArrayBuffer`, so here it keeps its length and it
 
 - What you write to it reaches the buffer when you call `unmap()`, as in the browser.
 - A write made after `unmap()` or `destroy()` has no effect on the buffer.
-- A read made after `unmap()` or `destroy()` shows what the range held at that point, whatever happens to the buffer afterwards.
+- What it holds after `unmap()` or `destroy()` is not something to rely on: copy what you need before. A later read mapping of the same buffer may change it.
 
 Code written for the browser behaves the same, as long as it does not count on a detached `ArrayBuffer` being empty.
 

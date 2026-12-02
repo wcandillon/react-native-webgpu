@@ -13,6 +13,7 @@ type Scenario =
   | "writeToReadMapping"
   | "overlap"
   | "writeMappingStartsFromContents"
+  | "readAgain"
   | "refusedMapAsync"
   | "partialRange"
   | "useAfterDestroy";
@@ -95,14 +96,14 @@ const run = (name: Scenario) =>
           const before = Array.from(view);
           buffer.unmap();
           queue.writeBuffer(buffer, 0, new Uint32Array([5, 6, 7, 8]));
-          return mapAndRead(buffer).then((values) =>
-            // A detached view (the web) is empty, and cannot be iterated.
-            result(
-              values,
-              before.concat(view.length === 0 ? [] : Array.from(view)),
-              false,
-            ),
-          );
+          return queue.onSubmittedWorkDone().then(() => {
+            // What the view shows once the GPU holds other data. A detached
+            // view (the web) is empty, and cannot be iterated.
+            const after = view.length === 0 ? [] : Array.from(view);
+            return mapAndRead(buffer).then((values) =>
+              result(values, before.concat(after), false),
+            );
+          });
         });
       }
 
@@ -152,6 +153,27 @@ const run = (name: Scenario) =>
           view[0] = 9;
           buffer.unmap();
           return read(buffer).then((values) => result(values, seen, false));
+        });
+      }
+
+      if (scenario === "readAgain") {
+        // Read mappings of a buffer share their memory: each one must show
+        // what the buffer holds then, range by range.
+        const buffer = readable();
+        return buffer.mapAsync(GPUMapMode.READ).then(() => {
+          const first = Array.from(new Uint32Array(buffer.getMappedRange()));
+          buffer.unmap();
+          queue.writeBuffer(buffer, 0, new Uint32Array([5, 6, 7, 8]));
+          return buffer.mapAsync(GPUMapMode.READ).then(() => {
+            const tail = Array.from(
+              new Uint32Array(buffer.getMappedRange(8, 8)),
+            );
+            const head = Array.from(
+              new Uint32Array(buffer.getMappedRange(0, 8)),
+            );
+            buffer.unmap();
+            return result(head.concat(tail), first, false);
+          });
         });
       }
 
@@ -260,6 +282,12 @@ describe("Mapped range", () => {
     expect(values).toEqual([9, 2, 3, 4]);
   });
 
+  it("a later read mapping shows what the buffer holds then", async () => {
+    const { values, seen } = await run("readAgain");
+    expect(seen).toEqual([1, 2, 3, 4]);
+    expect(values).toEqual([5, 6, 7, 8]);
+  });
+
   it("a refused mapAsync() leaves the mapping as it is", async () => {
     const { values, threw } = await run("refusedMapAsync");
     expect(threw).toBe(true);
@@ -312,5 +340,54 @@ describe("Mapped range", () => {
       return;
     }
     expect(result.delta).toBe(result.size);
+  });
+
+  // Read mappings are served from one block, kept with the buffer: it is
+  // charged with the buffer, and a mapping adds nothing.
+  it("charges a readable buffer with the block its ranges are read from", async () => {
+    const result = await client.eval<
+      Record<string, unknown>,
+      { created: number; mapped: number; size: number } | null
+    >(({ device }) => {
+      const hermes = (globalThis as any).HermesInternal;
+      if (!hermes?.getInstrumentedStats) {
+        return null;
+      }
+      const externalBytes = (): number =>
+        hermes.getInstrumentedStats().js_externalBytes;
+      const size = 16 * 1024 * 1024;
+      const attempt = (
+        left: number,
+      ): Promise<{ created: number; mapped: number; size: number }> => {
+        const before = externalBytes();
+        const buffer = device.createBuffer({
+          size,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+        const created = externalBytes() - before;
+        return buffer.mapAsync(GPUMapMode.READ).then(() => {
+          const beforeRange = externalBytes();
+          const range = buffer.getMappedRange();
+          const mapped = externalBytes() - beforeRange;
+          buffer.unmap();
+          buffer.destroy();
+          // A GC between two readings skews them, so retry a few times and
+          // keep the exact match.
+          if (
+            left === 0 ||
+            (created === 2 * range.byteLength && mapped === 0)
+          ) {
+            return { created, mapped, size };
+          }
+          return attempt(left - 1);
+        });
+      };
+      return attempt(4);
+    });
+    if (result === null) {
+      return;
+    }
+    expect(result.created).toBe(2 * result.size);
+    expect(result.mapped).toBe(0);
   });
 });

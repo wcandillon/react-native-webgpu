@@ -33,6 +33,14 @@ struct ArrayBuffer : jsi::MutableBuffer {
     return buffer;
   }
 
+  // A part of `block`, which it keeps alive.
+  static std::shared_ptr<ArrayBuffer> slice(std::shared_ptr<ArrayBuffer> block,
+                                            size_t offset, size_t size) {
+    auto part = std::make_shared<ArrayBuffer>(block->data() + offset, size, 1);
+    part->_block = std::move(block);
+    return part;
+  }
+
   ArrayBuffer(const ArrayBuffer &) = delete;
   ArrayBuffer &operator=(const ArrayBuffer &) = delete;
 
@@ -43,7 +51,7 @@ struct ArrayBuffer : jsi::MutableBuffer {
   uint8_t *data() override { return static_cast<uint8_t *>(_data); }
 
   // How much of the memory it describes the buffer owns: all of a block made
-  // with allocate(), none of a view.
+  // with allocate(), none of a view or of a part of a block.
   size_t ownedSize() const { return _storage != nullptr ? _size : 0; }
 
   void *_data;
@@ -52,6 +60,7 @@ struct ArrayBuffer : jsi::MutableBuffer {
 
 private:
   void *_storage = nullptr;
+  std::shared_ptr<ArrayBuffer> _block;
 };
 
 static std::shared_ptr<ArrayBuffer>
