@@ -66,9 +66,7 @@ const CI = process.env.CI === "true";
 
 const Stack = createStackNavigator<Routes>();
 
-// Deep links, one path per screen. The agent workflow's tour opens the
-// screens through them because its device is headless and it cannot tap
-// (see .github/scripts/agent-screen.sh).
+// Deep links, one path per screen.
 const linking: LinkingOptions<Routes> = {
   config: {
     screens: {
