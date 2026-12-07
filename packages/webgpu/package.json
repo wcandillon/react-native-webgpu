@@ -31,6 +31,7 @@
   "dawn": "chrome-m158",
   "androidMinSdkVersion": 26,
   "scripts": {
+    "prepack": "cp ../../README.md README.md",
     "test": "NODE_OPTIONS='--experimental-require-module' jest -i",
     "test:ref": "REFERENCE=true NODE_OPTIONS='--experimental-require-module' jest -i",
     "test:node": "NODE_WEBGPU=true NODE_OPTIONS='--experimental-require-module' jest -i",
