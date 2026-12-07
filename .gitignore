@@ -75,3 +75,6 @@ Package.resolved
 # Prepared release inputs and local Apple SDK overrides
 packages/webgpu/cpp/dawn/include/
 packages/webgpu/libs/
+
+# Copied from the root before packing (see prepack)
+packages/webgpu/README.md
