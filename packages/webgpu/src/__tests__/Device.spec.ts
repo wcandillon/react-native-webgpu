@@ -338,14 +338,17 @@ describe("Device", () => {
           // An uncaptured validation error.
           device.createSampler({ maxAnisotropy: 0 });
           return new Promise<typeof calls>((resolve) => {
+            // The listeners are called in the order they were added: once
+            // the last one has run, the first ones had their chance. The
+            // timeout is for an error that never comes, and is cleared so
+            // that it does not fire during a later test.
             const settle = () => {
+              clearTimeout(timeout);
               device.destroy();
               resolve(calls);
             };
-            // The listeners are called in the order they were added: once
-            // the last one has run, the first ones had their chance.
+            const timeout = setTimeout(settle, 2000);
             device.addEventListener("uncapturederror", settle);
-            setTimeout(settle, 2000);
           });
         }),
     );
