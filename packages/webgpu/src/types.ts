@@ -299,6 +299,38 @@ export interface GPUDawnTogglesDescriptor {
   disabledToggles?: string[];
 }
 
+// A heap of the adapter's memory, as GPUAdapterInfo.memoryHeaps lists them.
+// Not in the spec: Chromium's GPUMemoryHeapInfo, which it exposes under its
+// "WebGPU Developer Features" flag.
+export interface GPUMemoryHeapInfo {
+  // The size of the heap, in bytes.
+  readonly size: number;
+  // What the heap is, as bit flags (Chromium's GPUHeapProperty):
+  // DEVICE_LOCAL = 1, HOST_VISIBLE = 2, HOST_COHERENT = 4, HOST_UNCACHED = 8,
+  // HOST_CACHED = 16.
+  readonly properties: number;
+}
+
+// What getGpuMemory() returns: the memory a device holds, in bytes.
+export interface GpuMemory {
+  // The textures alive on the device, as Dawn estimates them from their size
+  // and format. A destroyed texture is not counted.
+  readonly textures: number;
+  // The buffers alive on the device.
+  readonly buffers: number;
+  // The share of `textures` that multisampled textures take.
+  readonly msaaTextures: number;
+  // The share of `textures` that depth and stencil textures take.
+  readonly depthStencilTextures: number;
+  // What Dawn's allocator took from the driver. It allocates by blocks and
+  // keeps the memory of destroyed resources for reuse, so this is at least
+  // `used`, and what purgeGpuResources() brings down. Vulkan only: 0 on
+  // Metal, where Dawn has no allocator of its own.
+  readonly allocated: number;
+  // What resources use of `allocated`. Vulkan only: 0 on Metal.
+  readonly used: number;
+}
+
 // A piece of shared GPU memory backed by a native surface. Use createTexture()
 // to obtain a regular GPUTexture that aliases the surface's pixels. The
 // returned texture must be bracketed by beginAccess/endAccess around any

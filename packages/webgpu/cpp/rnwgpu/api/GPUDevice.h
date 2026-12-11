@@ -202,9 +202,32 @@ public:
   void notifyUncapturedError(wgpu::ErrorType type, std::string message);
   void forceLossForTesting();
 
-  // EventTarget methods
-  void addEventListener(std::string type, jsi::Function callback);
-  void removeEventListener(std::string type, jsi::Function callback);
+  // EventTarget methods. `runtime` is the calling runtime, which `callback`
+  // is a function of. As on an EventTarget, a callback that already listens
+  // for `type` is not added twice, and removing one that does not listen does
+  // nothing.
+  void addEventListener(jsi::Runtime &runtime, std::string type,
+                        jsi::Function callback);
+  void removeEventListener(jsi::Runtime &runtime, const std::string &type,
+                           const jsi::Function &callback);
+
+  // What the device holds in memory, in bytes, for getGpuMemory() (see
+  // src/getGpuMemory.ts). The textures and the buffers are Dawn's estimate,
+  // from the size and the format of each one alive on the device, MSAA and
+  // depth-stencil textures being counted among the textures too. `allocated`
+  // is what Dawn's own allocator took from the driver and `used` what
+  // resources use of it: Vulkan only, zeros on Metal, where Dawn has no
+  // allocator of its own. Dawn walks every texture and buffer of the device
+  // for it, with the device locked. Any thread that may use the device.
+  struct MemoryUsage {
+    uint64_t textures = 0;
+    uint64_t buffers = 0;
+    uint64_t msaaTextures = 0;
+    uint64_t depthStencilTextures = 0;
+    uint64_t allocated = 0;
+    uint64_t used = 0;
+  };
+  MemoryUsage getMemoryUsage();
 
   std::string getLabel() { return _label; }
   void setLabel(const std::string &label) {
@@ -296,7 +319,7 @@ public:
             return jsi::Value::undefined();
           }
           auto native = GPUDevice::fromValue(rt, thisVal);
-          native->addEventListener(args[0].getString(rt).utf8(rt),
+          native->addEventListener(rt, args[0].getString(rt).utf8(rt),
                                    args[1].getObject(rt).getFunction(rt));
           return jsi::Value::undefined();
         });
@@ -311,7 +334,7 @@ public:
             return jsi::Value::undefined();
           }
           auto native = GPUDevice::fromValue(rt, thisVal);
-          native->removeEventListener(args[0].getString(rt).utf8(rt),
+          native->removeEventListener(rt, args[0].getString(rt).utf8(rt),
                                       args[1].getObject(rt).getFunction(rt));
           return jsi::Value::undefined();
         });
@@ -429,10 +452,19 @@ private:
   };
   std::vector<PendingLostPromise> _lostPromises;
 
-  // Event listeners storage - keyed by event type
-  // Each entry contains a vector of shared_ptr to functions
-  std::unordered_map<std::string, std::vector<std::shared_ptr<jsi::Function>>>
-      _eventListeners;
+  // The listeners of each event type, in the order they were added. Each is
+  // kept with the runtime it is a function of: two functions can only be
+  // compared on their own runtime (jsi::Object::strictEquals), which is how a
+  // listener is found again to be removed, and a function can only be called
+  // there. A device is shared between runtimes, so the mutex guards the map:
+  // listeners are added and removed on the thread of the caller's runtime,
+  // and read on the thread of the runtime the device was created on.
+  struct EventListener {
+    jsi::Runtime *runtime;
+    std::shared_ptr<jsi::Function> callback;
+  };
+  std::mutex _listenersMutex;
+  std::unordered_map<std::string, std::vector<EventListener>> _eventListeners;
 };
 
 } // namespace rnwgpu

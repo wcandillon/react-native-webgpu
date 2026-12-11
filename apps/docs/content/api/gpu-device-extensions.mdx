@@ -241,6 +241,53 @@ This is the path to hand a video or camera frame to a library that samples regul
 
 <auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GPUCopyExternalNativeFrameSourceInfo" />
 
+## GPUAdapterInfo extensions
+
+`adapter.info` and `device.adapterInfo` have four members that are not in the WebGPU specification.
+They are the ones Chromium exposes under its "WebGPU Developer Features" flag, with the same names and the same values, so code that reads them also runs in Chrome with the flag on.
+
+| Member | Description |
+| ------ | ----------- |
+| `backend` | The graphics API Dawn runs on: `"metal"` on Apple platforms, `"vulkan"` on Android |
+| `type` | `"discrete GPU"`, `"integrated GPU"`, `"CPU"` (a software adapter, for which `isFallbackAdapter` is true) or `"unknown"` |
+| `vkDriverVersion` | The version of the Vulkan driver, as the driver encodes it; `null` on Metal |
+| `memoryHeaps` | The memory heaps of the adapter, each with its `size` in bytes and its `properties`; empty on iOS |
+
+```tsx twoslash
+import type { RNCanvasContext } from "react-native-webgpu";
+declare const adapter: GPUAdapter;
+// ---cut---
+const { device, description, backend, type, vkDriverVersion } = adapter.info;
+console.log(`${device} (${description}), ${type} on ${backend}`);
+```
+
+They are meant for bug reports: with `vendor`, `architecture`, `device` and `description`, they tell which GPU and which driver a problem comes from.
+The standard `subgroupMinSize` and `subgroupMaxSize` are there too.
+
+<auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GPUMemoryHeapInfo" />
+
+## getGpuMemory
+
+Returns what a device holds in GPU memory, in bytes: its textures and its buffers, and on Android what Dawn's allocator took from the driver for them.
+It tells how much of the app's memory is WebGPU's, and what was allocated when something went wrong: log it from a memory warning, an out-of-memory error or a lost device.
+
+```tsx twoslash
+import { getGpuMemory } from "react-native-webgpu";
+declare const device: GPUDevice;
+// ---cut---
+const memory = getGpuMemory(device);
+if (memory) {
+  console.log(`textures: ${memory.textures}, buffers: ${memory.buffers}`);
+}
+```
+
+Only what is alive counts: a destroyed texture or buffer does not, and neither do a texture that wraps a [native buffer](/api/native-buffer) or a transient attachment, which have no memory of their own.
+Dawn walks every texture and buffer of the device to answer, so this is for an occasional reading, not for every frame.
+Call it from a runtime that uses the device, like any method of the device.
+It works on a device wrapped with [`importDevice()`](/docs/getting-started/native-api#importing-an-external-device), and returns `null` on the web, where the browser does not tell.
+
+<auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GpuMemory" />
+
 ## createImageBitmap
 
 createImageBitmap mirrors its Web counterpart and also accepts a `Uint8Array` or `ArrayBuffer` as input.

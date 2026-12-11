@@ -17,6 +17,8 @@ import type {
   CreateNativeBufferOptions,
   CreateNativeBufferFromPointerOptions,
   GPUDawnTogglesDescriptor,
+  GPUMemoryHeapInfo,
+  GpuMemory,
   GPUNativeExternalTextureDescriptor,
   GPUSharedTextureMemory,
   GPUSharedTextureMemoryDescriptor,
@@ -47,6 +49,8 @@ export type {
   CreateTestVideoPlayerOptions,
   GPUCopyExternalNativeFrameSourceInfo,
   GPUDawnTogglesDescriptor,
+  GPUMemoryHeapInfo,
+  GpuMemory,
   GPUNativeExternalTextureDescriptor,
   NativeBufferColorSpace,
   GPUExtent2D,
@@ -118,6 +122,8 @@ declare global {
     // exporter to link this process's single Dawn copy.
     importDevice: (pointer: bigint) => GPUDevice;
     purgeGpuResources: () => void;
+    // Prefer the getGpuMemory() export, which is also there on the web.
+    getGpuMemory: (device: GPUDevice) => GpuMemory;
     // Wrap an externally created WGPUTexture pointer into a GPUTexture,
     // taking ownership of one reference (pair with producers that return a
     // +1 pointer, e.g. Skia.Image.MakeGPUTextureFromImage()).
@@ -147,6 +153,25 @@ declare global {
       done?: { fences: GPUSharedFenceState[] } | null,
     ) => void;
   };
+
+  // Non-spec: what Chromium adds to GPUAdapterInfo under its "WebGPU Developer
+  // Features" flag, with its names and its values, so that the same code
+  // reads them in Chrome with the flag on. Always there on iOS and Android,
+  // hence optional for the web.
+  interface GPUAdapterInfo {
+    // The graphics API Dawn runs on: "metal" on Apple platforms, "vulkan" on
+    // Android.
+    readonly backend?: string;
+    // "discrete GPU", "integrated GPU", "CPU" (a software adapter, for which
+    // isFallbackAdapter is true) or "unknown".
+    readonly type?: string;
+    // The version of the Vulkan driver, as the driver encodes it
+    // (VkPhysicalDeviceProperties.driverVersion); null on Metal.
+    readonly vkDriverVersion?: number | null;
+    // The memory heaps of the adapter, a new array on each read. On Android,
+    // what the Vulkan driver reports; empty on iOS, where Dawn does not tell.
+    readonly memoryHeaps?: GPUMemoryHeapInfo[];
+  }
 
   interface GPUTexture {
     // Non-spec RN extension: raw WGPUTexture handle as a BigInt for
