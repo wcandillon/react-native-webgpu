@@ -587,8 +587,9 @@ public:
   // in bytes (see GPUDevice::getMemoryUsage). Called on a thread that may use
   // the device, as every call on it is. Takes the arguments as they are:
   // anything but a GPUDevice is refused with a JS error.
-  jsi::Value getGpuMemory(jsi::Runtime &runtime, const jsi::Value & /*thisVal*/,
-                          const jsi::Value *args, size_t count) {
+  static jsi::Value getGpuMemory(jsi::Runtime &runtime,
+                                 const jsi::Value & /*thisVal*/,
+                                 const jsi::Value *args, size_t count) {
     if (count < 1) {
       throw jsi::JSError(runtime, "getGpuMemory requires a GPUDevice");
     }
@@ -631,7 +632,13 @@ public:
                              &RNWebGPU::importDevice);
     installMethod(runtime, prototype, "purgeGpuResources",
                   &RNWebGPU::purgeGpuResources);
-    installMethod(runtime, prototype, "getGpuMemory", &RNWebGPU::getGpuMemory);
+    // Worklets can capture a host function directly. It needs no receiver
+    // since the device is its only input.
+    prototype.setProperty(
+        runtime, "getGpuMemory",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "getGpuMemory"), 1,
+            &RNWebGPU::getGpuMemory));
     installMethod(runtime, prototype, "adoptTexture", &RNWebGPU::adoptTexture);
     installMethod(runtime, prototype, "createTestVideoPlayer",
                   &RNWebGPU::createTestVideoPlayer);

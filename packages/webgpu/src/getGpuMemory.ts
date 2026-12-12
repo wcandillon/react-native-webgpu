@@ -1,27 +1,26 @@
 import type { GpuMemory } from "./types";
 
+// Only the main runtime has RNWebGPU. Worklets can capture this host function
+// by reference and call it on their own runtime with the device they use.
+const readMemory =
+  typeof RNWebGPU === "undefined" ? undefined : RNWebGPU.getGpuMemory;
+
 /**
- * What a device holds in GPU memory, in bytes: its textures and its buffers,
- * and on Android what Dawn's allocator took from the driver for them (see
- * `GpuMemory`). It tells how much of the app's memory is WebGPU's, and what
- * was allocated when something went wrong: log it from a memory warning, an
- * out-of-memory error or a lost device.
+ * Returns Dawn's estimates for live textures and buffers in bytes, plus
+ * allocator totals on Vulkan. Dawn currently counts only one depth slice
+ * per mip level of a 3D texture.
  *
  * Dawn walks every texture and buffer of the device to answer, so this is
  * for an occasional reading, not for every frame. Call it from a runtime
  * that uses the device, like any method of the device. It works on a device
- * wrapped with `importDevice()` too, and on a lost or destroyed one, which
- * holds nothing.
+ * wrapped with `importDevice()` too. Device loss can leave resources alive.
+ * After destroy(), texture and buffer totals are zero, though the allocator
+ * may still hold memory.
  *
  * Not part of the WebGPU spec. Returns null on the Web, where the browser
  * does not tell.
  */
 export const getGpuMemory = (device: GPUDevice): GpuMemory | null => {
-  if (
-    typeof RNWebGPU === "undefined" ||
-    typeof RNWebGPU.getGpuMemory !== "function"
-  ) {
-    return null;
-  }
-  return RNWebGPU.getGpuMemory(device);
+  "worklet";
+  return readMemory?.(device) ?? null;
 };

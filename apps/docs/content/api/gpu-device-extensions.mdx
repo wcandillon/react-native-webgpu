@@ -268,8 +268,8 @@ The standard `subgroupMinSize` and `subgroupMaxSize` are there too.
 
 ## getGpuMemory
 
-Returns what a device holds in GPU memory, in bytes: its textures and its buffers, and on Android what Dawn's allocator took from the driver for them.
-It tells how much of the app's memory is WebGPU's, and what was allocated when something went wrong: log it from a memory warning, an out-of-memory error or a lost device.
+Returns Dawn's estimates for live textures and buffers in bytes, plus allocator totals on Vulkan.
+You can log these values when the app gets a memory warning, runs out of memory or loses a device.
 
 ```tsx twoslash
 import { getGpuMemory } from "react-native-webgpu";
@@ -281,9 +281,14 @@ if (memory) {
 }
 ```
 
-Only what is alive counts: a destroyed texture or buffer does not, and neither do a texture that wraps a [native buffer](/api/native-buffer) or a transient attachment, which have no memory of their own.
+The texture estimate excludes [native buffer](/api/native-buffer) wrappers and transient attachments.
+For 3D textures, Dawn currently counts only one depth slice per mip level, so it can substantially underestimate their size.
+For example, a 64 × 64 × 64 `rgba8unorm` texture with one mip level contributes 16 KiB even though its texels occupy 1 MiB.
+
+Device loss can leave textures and buffers alive. After `device.destroy()`, their totals drop to zero, but the Vulkan allocator can still report reserved memory in `allocated`.
+
 Dawn walks every texture and buffer of the device to answer, so this is for an occasional reading, not for every frame.
-Call it from a runtime that uses the device, like any method of the device.
+You can call it on the main JS runtime or in a worklet that uses the device.
 It works on a device wrapped with [`importDevice()`](/docs/getting-started/native-api#importing-an-external-device), and returns `null` on the web, where the browser does not tell.
 
 <auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GpuMemory" />

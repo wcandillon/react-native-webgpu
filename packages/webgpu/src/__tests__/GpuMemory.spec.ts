@@ -69,6 +69,59 @@ describe("getGpuMemory", () => {
     expect(destroyed.buffers).toBe(0);
   });
 
+  it("reads the same live buffer on a worklet and the main runtime", async () => {
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const result = await client.eval(({ gpu, workletSerialization }) =>
+      gpu
+        .requestAdapter()
+        .then((adapter) => adapter!.requestDevice())
+        .then((device) => {
+          const buffer = device.createBuffer({
+            size: 65536,
+            usage: GPUBufferUsage.COPY_DST,
+          });
+          const main = RNWebGPU.getGpuMemory(device).buffers;
+          return workletSerialization!.gpuMemory(device).then((memory) => {
+            buffer.destroy();
+            device.destroy();
+            return { main, worklet: memory?.buffers };
+          });
+        }),
+    );
+    expect(result.main).toBeGreaterThanOrEqual(65536);
+    expect(result.worklet).toBe(result.main);
+  });
+
+  it("can still report live resources after device loss", async () => {
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const result = await client.eval(({ gpu }) =>
+      gpu
+        .requestAdapter()
+        .then((adapter) => adapter!.requestDevice())
+        .then((device) => {
+          const buffer = device.createBuffer({
+            size: 65536,
+            usage: GPUBufferUsage.COPY_DST,
+          });
+          (
+            device as GPUDevice & { forceLossForTesting(): void }
+          ).forceLossForTesting();
+          return device.lost.then(() => {
+            const lost = RNWebGPU.getGpuMemory(device);
+            device.destroy();
+            const destroyed = RNWebGPU.getGpuMemory(device);
+            return { size: buffer.size, lost, destroyed };
+          });
+        }),
+    );
+    expect(result.lost.buffers).toBeGreaterThanOrEqual(result.size);
+    expect(result.destroyed.buffers).toBe(0);
+  });
+
   it("throws for anything but a device", async () => {
     if (client.OS !== "ios" && client.OS !== "android") {
       return;

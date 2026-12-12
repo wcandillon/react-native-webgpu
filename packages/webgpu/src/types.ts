@@ -314,7 +314,8 @@ export interface GPUMemoryHeapInfo {
 // What getGpuMemory() returns: the memory a device holds, in bytes.
 export interface GpuMemory {
   // The textures alive on the device, as Dawn estimates them from their size
-  // and format. A destroyed texture is not counted.
+  // and format. Dawn counts only one depth slice per mip of a 3D texture.
+  // A destroyed texture is not counted.
   readonly textures: number;
   // The buffers alive on the device.
   readonly buffers: number;
