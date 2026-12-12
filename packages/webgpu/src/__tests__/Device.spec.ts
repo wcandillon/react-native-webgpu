@@ -306,4 +306,95 @@ describe("Device", () => {
     expect(result.hasError).toBe(true);
     expect(result.errorMessage.length).toBeGreaterThan(0);
   });
+
+  it("stops calling a listener once it is removed", async () => {
+    const result = await client.eval(({ gpu }) =>
+      gpu
+        .requestAdapter()
+        .then((adapter) => adapter!.requestDevice())
+        .then((device) => {
+          const calls = { removed: 0, kept: 0, twice: 0, never: 0 };
+          const removed = () => {
+            calls.removed++;
+          };
+          const kept = () => {
+            calls.kept++;
+          };
+          const twice = () => {
+            calls.twice++;
+          };
+          const never = () => {
+            calls.never++;
+          };
+          device.addEventListener("uncapturederror", removed);
+          device.addEventListener("uncapturederror", kept);
+          // A listener is added once, as on any EventTarget.
+          device.addEventListener("uncapturederror", twice);
+          device.addEventListener("uncapturederror", twice);
+          device.removeEventListener("uncapturederror", removed);
+          // Removing what does not listen does nothing.
+          device.removeEventListener("uncapturederror", never);
+          device.removeEventListener("some-other-event", kept);
+          // An uncaptured validation error.
+          device.createSampler({ maxAnisotropy: 0 });
+          return new Promise<typeof calls>((resolve) => {
+            // The listeners are called in the order they were added: once
+            // the last one has run, the first ones had their chance. The
+            // timeout is for an error that never comes, and is cleared so
+            // that it does not fire during a later test.
+            const settle = () => {
+              clearTimeout(timeout);
+              device.destroy();
+              resolve(calls);
+            };
+            const timeout = setTimeout(settle, 2000);
+            device.addEventListener("uncapturederror", settle);
+          });
+        }),
+    );
+    expect(result).toEqual({
+      removed: 0,
+      kept: 1,
+      // Dawn's Node binding adds a listener each time it is given.
+      twice: client.OS === "node" ? 2 : 1,
+      never: 0,
+    });
+  });
+
+  it("lets a listener remove itself and the ones after it", async () => {
+    const result = await client.eval(({ gpu }) =>
+      gpu
+        .requestAdapter()
+        .then((adapter) => adapter!.requestDevice())
+        .then((device) => {
+          const calls = { once: 0, next: 0, last: 0 };
+          const next = () => {
+            calls.next++;
+          };
+          const once = () => {
+            calls.once++;
+            device.removeEventListener("uncapturederror", once);
+            device.removeEventListener("uncapturederror", next);
+          };
+          device.addEventListener("uncapturederror", once);
+          device.addEventListener("uncapturederror", next);
+          return new Promise<typeof calls>((resolve) => {
+            const timeout = setTimeout(() => resolve(calls), 2000);
+            device.addEventListener("uncapturederror", () => {
+              calls.last++;
+              if (calls.last === 2) {
+                clearTimeout(timeout);
+                device.destroy();
+                resolve(calls);
+                return;
+              }
+              // A second error, once the first one is delivered.
+              device.createSampler({ maxAnisotropy: 0 });
+            });
+            device.createSampler({ maxAnisotropy: 0 });
+          });
+        }),
+    );
+    expect(result).toEqual({ once: 1, next: 0, last: 2 });
+  });
 });
