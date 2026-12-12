@@ -401,7 +401,8 @@ private:
 
   // Runs the uncapturederror listeners on the creation runtime's JS thread.
   // Invoked from notifyUncapturedError through the runtime's context.
-  void deliverUncapturedError(wgpu::ErrorType type, std::string message);
+  void deliverUncapturedError(jsi::Runtime &runtime, wgpu::ErrorType type,
+                              const std::string &message);
 
   wgpu::Device _instance;
   std::shared_ptr<async::RuntimeContext> _async;

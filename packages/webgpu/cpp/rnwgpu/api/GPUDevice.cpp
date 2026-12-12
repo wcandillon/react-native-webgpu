@@ -817,12 +817,9 @@ jsi::Value GPUDevice::getLost(jsi::Runtime &runtime,
 }
 void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
                                  jsi::Function callback) {
-  // Events are delivered on the runtime the device was created on (the main
-  // JS runtime, see the docs): a listener of any other runtime could never be
-  // called, so it is not kept. Nothing is thrown, as on any EventTarget, so
-  // that code written for the web still runs on a worklet: a warning says
-  // why the listener does nothing, once per device.
-  if (&runtime != getCreationRuntime()) {
+  // The context belongs to the runtime that requested the device, even
+  // while another runtime is unboxing the same device on a different thread.
+  if (&runtime != &_async->runtime()) {
     if (!_warnedForeignListener.exchange(true)) {
       try {
         Logger::warnToJavascriptConsole(
@@ -831,7 +828,7 @@ void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
                 "\") was called on a runtime other than the one the device "
                 "was created on: device events are only delivered there, so "
                 "this listener will never be called. Add it on the runtime "
-                "that created the device (the main JS thread).");
+                "that created the device.");
       } catch (const jsi::JSIException &) {
         // A runtime without a console (a bare worklet runtime).
       }
@@ -853,7 +850,7 @@ void GPUDevice::removeEventListener(jsi::Runtime &runtime,
                                     const jsi::Function &callback) {
   // Every listener is a function of the creation runtime (see
   // addEventListener): another runtime has none to remove.
-  if (&runtime != getCreationRuntime()) {
+  if (&runtime != &_async->runtime()) {
     return;
   }
   // Released after the lock.
@@ -902,18 +899,14 @@ void GPUDevice::notifyUncapturedError(wgpu::ErrorType type,
   }
   auto self = shared_from_this();
   _async->post(
-      [self, type, message = std::move(message)](jsi::Runtime &) mutable {
-        self->deliverUncapturedError(type, std::move(message));
+      [self, type, message = std::move(message)](jsi::Runtime &runtime) {
+        self->deliverUncapturedError(runtime, type, message);
       });
 }
 
-void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
-                                       std::string message) {
-  auto runtime = getCreationRuntime();
-  if (runtime == nullptr) {
-    return;
-  }
-
+void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
+                                       wgpu::ErrorType type,
+                                       const std::string &message) {
   // The listeners as they are now, copied out of the lock: a listener may add
   // or remove listeners, itself included. All are functions of this runtime
   // (see addEventListener).
@@ -959,7 +952,7 @@ void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
   // Create the event object
   auto event = std::make_shared<GPUUncapturedErrorEvent>(std::move(error));
   auto eventValue =
-      JSIConverter<std::shared_ptr<GPUUncapturedErrorEvent>>::toJSI(*runtime,
+      JSIConverter<std::shared_ptr<GPUUncapturedErrorEvent>>::toJSI(runtime,
                                                                     event);
 
   // Call all registered listeners
@@ -968,7 +961,7 @@ void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
       continue;
     }
     try {
-      listener->call(*runtime, eventValue);
+      listener->call(runtime, eventValue);
     } catch (const std::exception &e) {
       // Log but don't throw - we don't want one listener to break others
       fprintf(stderr, "Error in uncapturederror listener: %s\n", e.what());

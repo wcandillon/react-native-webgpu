@@ -335,8 +335,6 @@ describe("Device", () => {
           // Removing what does not listen does nothing.
           device.removeEventListener("uncapturederror", never);
           device.removeEventListener("some-other-event", kept);
-          // An uncaptured validation error.
-          device.createSampler({ maxAnisotropy: 0 });
           return new Promise<typeof calls>((resolve) => {
             // The listeners are called in the order they were added: once
             // the last one has run, the first ones had their chance. The
@@ -344,11 +342,13 @@ describe("Device", () => {
             // that it does not fire during a later test.
             const settle = () => {
               clearTimeout(timeout);
+              device.removeEventListener("uncapturederror", settle);
               device.destroy();
               resolve(calls);
             };
             const timeout = setTimeout(settle, 2000);
             device.addEventListener("uncapturederror", settle);
+            device.createSampler({ maxAnisotropy: 0 });
           });
         }),
     );
@@ -359,6 +359,41 @@ describe("Device", () => {
       twice: client.OS === "node" ? 2 : 1,
       never: 0,
     });
+  });
+
+  it("removes listeners while a worklet unboxes the device", async () => {
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const result = await client.eval(({ gpu, workletSerialization }) =>
+      gpu
+        .requestAdapter()
+        .then((adapter) => adapter!.requestDevice())
+        .then((device) => {
+          // The first use on a worklet creates its wrapper on another thread.
+          // Even briefly rebinding the device there can lose a removal here.
+          const reading = workletSerialization!.gpuMemory(device);
+          let stale = 0;
+          for (let i = 0; i < 1000; i++) {
+            const listener = () => stale++;
+            device.addEventListener("uncapturederror", listener);
+            device.removeEventListener("uncapturederror", listener);
+          }
+          return reading.then(
+            () =>
+              new Promise<number>((resolve) => {
+                const done = () => {
+                  device.removeEventListener("uncapturederror", done);
+                  device.destroy();
+                  resolve(stale);
+                };
+                device.addEventListener("uncapturederror", done);
+                device.createSampler({ maxAnisotropy: 0 });
+              }),
+          );
+        }),
+    );
+    expect(result).toBe(0);
   });
 
   it("lets a listener remove itself and the ones after it", async () => {
