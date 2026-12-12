@@ -1,5 +1,6 @@
 #include "GPUDevice.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include "GPUValidationError.h"
 #include "NativeFrameImport.h"
 #include "SurfaceRegistry.h"
+#include "WGPULogger.h"
 
 namespace rnwgpu {
 
@@ -815,24 +817,46 @@ jsi::Value GPUDevice::getLost(jsi::Runtime &runtime,
 }
 void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
                                  jsi::Function callback) {
+  // Events are delivered on the runtime the device was created on (the main
+  // JS runtime, see the docs): a listener of any other runtime could never be
+  // called, so it is not kept. Nothing is thrown, as on any EventTarget, so
+  // that code written for the web still runs on a worklet: a warning says
+  // why the listener does nothing, once per device.
+  if (&runtime != getCreationRuntime()) {
+    if (!_warnedForeignListener.exchange(true)) {
+      try {
+        Logger::warnToJavascriptConsole(
+            runtime,
+            "[WebGPU] GPUDevice.addEventListener(\"" + type +
+                "\") was called on a runtime other than the one the device "
+                "was created on: device events are only delivered there, so "
+                "this listener will never be called. Add it on the runtime "
+                "that created the device (the main JS thread).");
+      } catch (const jsi::JSIException &) {
+        // A runtime without a console (a bare worklet runtime).
+      }
+    }
+    return;
+  }
   std::lock_guard<std::mutex> lock(_listenersMutex);
   auto &listeners = _eventListeners[type];
   for (const auto &listener : listeners) {
-    if (listener.runtime == &runtime &&
-        jsi::Object::strictEquals(runtime, *listener.callback, callback)) {
+    if (jsi::Object::strictEquals(runtime, *listener, callback)) {
       return;
     }
   }
-  listeners.push_back(
-      {&runtime, std::make_shared<jsi::Function>(std::move(callback))});
+  listeners.push_back(std::make_shared<jsi::Function>(std::move(callback)));
 }
 
 void GPUDevice::removeEventListener(jsi::Runtime &runtime,
                                     const std::string &type,
                                     const jsi::Function &callback) {
-  // Released after the lock, on this thread, which is the thread of the
-  // runtime the function belongs to: only a listener of the calling runtime
-  // is ever compared, and so removed.
+  // Every listener is a function of the creation runtime (see
+  // addEventListener): another runtime has none to remove.
+  if (&runtime != getCreationRuntime()) {
+    return;
+  }
+  // Released after the lock.
   std::shared_ptr<jsi::Function> removed;
   {
     std::lock_guard<std::mutex> lock(_listenersMutex);
@@ -843,9 +867,8 @@ void GPUDevice::removeEventListener(jsi::Runtime &runtime,
     auto &listeners = it->second;
     for (auto listener = listeners.begin(); listener != listeners.end();
          ++listener) {
-      if (listener->runtime == &runtime &&
-          jsi::Object::strictEquals(runtime, *listener->callback, callback)) {
-        removed = std::move(listener->callback);
+      if (jsi::Object::strictEquals(runtime, **listener, callback)) {
+        removed = std::move(*listener);
         listeners.erase(listener);
         break;
       }
@@ -892,19 +915,14 @@ void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
   }
 
   // The listeners as they are now, copied out of the lock: a listener may add
-  // or remove listeners, itself included. Only those of this runtime: a
-  // function of another runtime cannot be called here, and its last reference
-  // must not be dropped here either.
+  // or remove listeners, itself included. All are functions of this runtime
+  // (see addEventListener).
   std::vector<std::shared_ptr<jsi::Function>> listeners;
   {
     std::lock_guard<std::mutex> lock(_listenersMutex);
     auto it = _eventListeners.find("uncapturederror");
     if (it != _eventListeners.end()) {
-      for (const auto &listener : it->second) {
-        if (listener.runtime == runtime) {
-          listeners.push_back(listener.callback);
-        }
-      }
+      listeners = it->second;
     }
   }
   if (listeners.empty()) {
@@ -918,12 +936,8 @@ void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
     if (it == _eventListeners.end()) {
       return false;
     }
-    for (const auto &listener : it->second) {
-      if (listener.callback == callback) {
-        return true;
-      }
-    }
-    return false;
+    return std::find(it->second.begin(), it->second.end(), callback) !=
+           it->second.end();
   };
 
   // Create the appropriate error object based on type

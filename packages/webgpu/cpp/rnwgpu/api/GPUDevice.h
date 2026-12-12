@@ -203,9 +203,11 @@ public:
   void forceLossForTesting();
 
   // EventTarget methods. `runtime` is the calling runtime, which `callback`
-  // is a function of. As on an EventTarget, a callback that already listens
-  // for `type` is not added twice, and removing one that does not listen does
-  // nothing.
+  // is a function of. Events are only delivered on the runtime the device was
+  // created on, so on any other runtime addEventListener keeps nothing
+  // and warns (once per device), and removeEventListener does nothing. As on an
+  // EventTarget, a callback that already listens for `type` is not added twice,
+  // and removing one that does not listen does nothing.
   void addEventListener(jsi::Runtime &runtime, std::string type,
                         jsi::Function callback);
   void removeEventListener(jsi::Runtime &runtime, const std::string &type,
@@ -452,19 +454,15 @@ private:
   };
   std::vector<PendingLostPromise> _lostPromises;
 
-  // The listeners of each event type, in the order they were added. Each is
-  // kept with the runtime it is a function of: two functions can only be
-  // compared on their own runtime (jsi::Object::strictEquals), which is how a
-  // listener is found again to be removed, and a function can only be called
-  // there. A device is shared between runtimes, so the mutex guards the map:
-  // listeners are added and removed on the thread of the caller's runtime,
-  // and read on the thread of the runtime the device was created on.
-  struct EventListener {
-    jsi::Runtime *runtime;
-    std::shared_ptr<jsi::Function> callback;
-  };
+  // The listeners of each event type, in the order they were added, all
+  // functions of the creation runtime (see addEventListener). The mutex
+  // guards the map, which a listener may change while it is being called.
   std::mutex _listenersMutex;
-  std::unordered_map<std::string, std::vector<EventListener>> _eventListeners;
+  // Whether addEventListener already warned about a call from another
+  // runtime.
+  std::atomic<bool> _warnedForeignListener{false};
+  std::unordered_map<std::string, std::vector<std::shared_ptr<jsi::Function>>>
+      _eventListeners;
 };
 
 } // namespace rnwgpu
