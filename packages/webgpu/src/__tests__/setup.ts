@@ -12,6 +12,7 @@ import type { Server, WebSocket } from "ws";
 import type { Browser, Page } from "puppeteer";
 
 import type { GPUOffscreenCanvas } from "../Offscreen";
+import type { GpuMemory } from "../types";
 
 import { cubeVertexArray } from "./components/cube";
 import { redFragWGSL, triangleVertWGSL } from "./components/triangle";
@@ -61,6 +62,7 @@ interface GPUTestingContext {
   // (WorkletSerialization.spec.ts), see
   // apps/example/src/components/workletSerialization.ts.
   workletSerialization?: {
+    gpuMemory: (device: GPUDevice) => Promise<GpuMemory | null>;
     foreignNativeStateObject: () => object;
     roundTripBuffer: (buffer: GPUBuffer) => Promise<{
       size: number;

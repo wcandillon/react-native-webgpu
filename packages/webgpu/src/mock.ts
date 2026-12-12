@@ -148,6 +148,8 @@ export const useMainDevice = (): never => {
 
 export const purgeGpuResources = () => undefined;
 
+export const getGpuMemory = (_device: GPUDevice) => null;
+
 export const importDevice = (_pointer: bigint): GPUDevice => {
   throw new Error(`importDevice() ${NOT_AVAILABLE_UNDER_JEST}`);
 };

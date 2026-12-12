@@ -583,6 +583,30 @@ public:
   // See GpuPurge.
   void purgeGpuResources() { GpuPurge::request(); }
 
+  // getGpuMemory() (see src/getGpuMemory.ts): what a device holds in memory,
+  // in bytes (see GPUDevice::getMemoryUsage). Called on a thread that may use
+  // the device, as every call on it is. Takes the arguments as they are:
+  // anything but a GPUDevice is refused with a JS error.
+  static jsi::Value getGpuMemory(jsi::Runtime &runtime,
+                                 const jsi::Value & /*thisVal*/,
+                                 const jsi::Value *args, size_t count) {
+    if (count < 1) {
+      throw jsi::JSError(runtime, "getGpuMemory requires a GPUDevice");
+    }
+    const auto usage = GPUDevice::fromValue(runtime, args[0])->getMemoryUsage();
+    jsi::Object result(runtime);
+    const auto set = [&](const char *name, uint64_t bytes) {
+      result.setProperty(runtime, name, static_cast<double>(bytes));
+    };
+    set("textures", usage.textures);
+    set("buffers", usage.buffers);
+    set("msaaTextures", usage.msaaTextures);
+    set("depthStencilTextures", usage.depthStencilTextures);
+    set("allocated", usage.allocated);
+    set("used", usage.used);
+    return result;
+  }
+
   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
     installGetter(runtime, prototype, "fabric", &RNWebGPU::getFabric);
     installGetter(runtime, prototype, "gpu", &RNWebGPU::getGPU);
@@ -608,6 +632,13 @@ public:
                              &RNWebGPU::importDevice);
     installMethod(runtime, prototype, "purgeGpuResources",
                   &RNWebGPU::purgeGpuResources);
+    // Worklets can capture a host function directly. It needs no receiver
+    // since the device is its only input.
+    prototype.setProperty(
+        runtime, "getGpuMemory",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "getGpuMemory"), 1,
+            &RNWebGPU::getGpuMemory));
     installMethod(runtime, prototype, "adoptTexture", &RNWebGPU::adoptTexture);
     installMethod(runtime, prototype, "createTestVideoPlayer",
                   &RNWebGPU::createTestVideoPlayer);

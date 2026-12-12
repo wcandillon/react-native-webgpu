@@ -484,18 +484,9 @@ public:
             // The constructor makes `instanceof` work on this runtime too
             // (a no-op once it is installed there).
             Derived::installConstructor(rt);
-            // Unboxing hands back the wrapper cached for the target runtime,
-            // creating it on first use. Keep the runtime the object was
-            // originally created on: async native code (GPUDevice error/lost
-            // events, GPUAdapter::requestDevice) delivers into the creation
-            // runtime, and rebinding it to a worklet runtime would invoke
-            // main-runtime jsi::Functions on the wrong runtime and thread.
-            auto *originalRuntime = instance->getCreationRuntime();
-            auto value = Derived::create(rt, instance);
-            if (originalRuntime != nullptr) {
-              instance->setCreationRuntime(originalRuntime);
-            }
-            return value;
+            // Only the wrapper belongs to this runtime. The native object
+            // can be in use on another thread throughout unboxing.
+            return Derived::create(rt, std::move(instance));
           });
     });
   }
@@ -530,9 +521,6 @@ public:
       }
       return existing;
     }
-
-    // Store creation runtime for logging etc.
-    instance->setCreationRuntime(&runtime);
 
     // Create the object with its prototype in one step, and attach the
     // native state.
@@ -575,17 +563,6 @@ public:
    */
   virtual size_t getMemoryPressure() { return 1024; }
 
-  /**
-   * Set the creation runtime. Called during create().
-   */
-  void setCreationRuntime(jsi::Runtime *runtime) { _creationRuntime = runtime; }
-
-  /**
-   * Get the creation runtime.
-   * WARNING: This pointer may become invalid if the runtime is destroyed.
-   */
-  jsi::Runtime *getCreationRuntime() const { return _creationRuntime; }
-
 protected:
   explicit NativeObject(const char *name) : NativeObjectBase(name) {
 #if DEBUG && RNF_ENABLE_LOGS
@@ -598,8 +575,6 @@ protected:
     Logger::log("NativeObject", "(MEMORY) Deleting %s... ❌", _name);
 #endif
   }
-
-  jsi::Runtime *_creationRuntime = nullptr;
 
   // ============================================================
   // Helper methods for definePrototype() implementations

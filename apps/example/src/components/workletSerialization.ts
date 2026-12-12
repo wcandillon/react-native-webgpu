@@ -1,4 +1,5 @@
-import { installWebGPU } from "react-native-webgpu";
+import { getGpuMemory, installWebGPU } from "react-native-webgpu";
+import type { GpuMemory } from "react-native-webgpu";
 import type { WorkletRuntime } from "react-native-worklets";
 import {
   createSerializable,
@@ -81,6 +82,24 @@ const getConstructorsRuntime = () => {
 };
 
 export const workletSerialization = {
+  // Exercise the public export in a real worklet, where RNWebGPU is absent.
+  gpuMemory: (device: GPUDevice): Promise<GpuMemory | null> =>
+    new Promise((resolve, reject) => {
+      scheduleOnRuntime(
+        getRuntime(),
+        (dev: GPUDevice) => {
+          "worklet";
+          try {
+            installWebGPU();
+            scheduleOnRN(resolve, getGpuMemory(dev));
+          } catch (error) {
+            scheduleOnRN(reject, String(error));
+          }
+        },
+        device,
+      );
+    }),
+
   // An object carrying jsi::NativeState that is not a WebGPU object: the
   // serializable ref worklets wraps around a plain object.
   foreignNativeStateObject: (): object => createSerializable({ foreign: true }),

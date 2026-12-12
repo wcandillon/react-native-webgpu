@@ -112,18 +112,27 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
           },
         });
 
-      // Doubles the loop count until the pass keeps the GPU busy long enough.
-      // The first pass also compiles the pipeline and initializes the buffers.
+      // Confirm the duration at the same loop count before using it. The
+      // first pass can include setup, and a mobile GPU can change clock
+      // speeds under load. A single slow sample can leave too little work
+      // in flight for the probe.
       const calibrate = (
         iterations: number,
         busyMs: number,
+        confirming = false,
       ): Promise<number> => {
         setIterations(iterations);
+        const commands = [busy(), copyTo(earlyReadback)];
         const start = now();
-        queue.submit([busy(), copyTo(earlyReadback)]);
+        queue.submit(commands);
         return queue.onSubmittedWorkDone().then(() => {
-          if (now() - start >= busyMs || iterations >= 1 << 22) {
+          if (iterations >= 1 << 22) {
             return iterations;
+          }
+          if (now() - start >= busyMs) {
+            return confirming
+              ? iterations
+              : calibrate(iterations, busyMs, true);
           }
           return calibrate(iterations * 2, busyMs);
         });

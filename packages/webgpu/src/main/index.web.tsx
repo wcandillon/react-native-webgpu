@@ -7,6 +7,7 @@ export * from "../WebGPUViewNativeComponent";
 export * from "../hooks";
 export * from "../GPUDeviceProvider";
 export * from "../formats";
+export * from "../getGpuMemory";
 export * from "../purgeGpuResources";
 export * from "../video";
 

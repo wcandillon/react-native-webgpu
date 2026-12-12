@@ -179,7 +179,7 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
   std::string label =
       descriptor.has_value() ? descriptor.value()->label.value_or("") : "";
 
-  auto creationRuntime = getCreationRuntime();
+  auto creationRuntime = &_async->runtime();
   // Post to the CALLING runtime's context so the promise settles on the
   // thread that requested it (see GPUBuffer::mapAsync). The GPUDevice is also
   // bound to this context, honoring the contract that a device belongs to the
@@ -417,9 +417,7 @@ std::shared_ptr<GPUSupportedLimits> GPUAdapter::getLimits() {
 }
 
 std::shared_ptr<GPUAdapterInfo> GPUAdapter::getInfo() {
-  wgpu::AdapterInfo info = {};
-  _instance.GetInfo(&info);
-  return std::make_shared<GPUAdapterInfo>(info);
+  return GPUAdapterInfo::fromAdapter(_instance);
 }
 
 } // namespace rnwgpu

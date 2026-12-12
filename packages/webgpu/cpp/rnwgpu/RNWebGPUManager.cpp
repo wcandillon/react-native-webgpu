@@ -26,6 +26,7 @@
 #include "GPUExternalTexture.h"
 #include "GPUInternalError.h"
 #include "GPUOutOfMemoryError.h"
+#include "GPUPipelineError.h"
 #include "GPUPipelineLayout.h"
 #include "GPUQuerySet.h"
 #include "GPUQueue.h"
@@ -134,6 +135,7 @@ void RNWebGPUManager::installConstructors(jsi::Runtime &runtime) {
   GPUOutOfMemoryError::installConstructor(runtime);
   GPUValidationError::installConstructor(runtime);
   GPUUncapturedErrorEvent::installConstructor(runtime);
+  GPUPipelineError::installConstructor(runtime);
   GPUPipelineLayout::installConstructor(runtime);
   GPUQuerySet::installConstructor(runtime);
   GPUQueue::installConstructor(runtime);
