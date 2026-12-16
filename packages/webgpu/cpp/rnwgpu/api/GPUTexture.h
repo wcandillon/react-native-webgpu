@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 
@@ -22,18 +23,16 @@ namespace native_frame {
 struct SharedTextureOrigin;
 } // namespace native_frame
 
-class SurfaceInfo;
-
 class GPUTexture : public NativeObject<GPUTexture> {
 public:
   static constexpr const char *CLASS_NAME = "GPUTexture";
 
   explicit GPUTexture(wgpu::Texture instance, std::string label,
                       bool reportsMemoryPressure = true,
-                      std::weak_ptr<SurfaceInfo> surfaceInfo = {})
+                      std::shared_ptr<std::shared_mutex> surfaceMutex = nullptr)
       : NativeObject(CLASS_NAME), _instance(instance), _label(label),
         _reportsMemoryPressure(reportsMemoryPressure),
-        _surfaceInfo(std::move(surfaceInfo)) {}
+        _surfaceMutex(std::move(surfaceMutex)) {}
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -85,6 +84,13 @@ public:
   }
 
   inline const wgpu::Texture get() { return _instance; }
+
+  const std::shared_ptr<std::shared_mutex> &surfaceMutex() const {
+    return _surfaceMutex;
+  }
+
+  wgpu::TextureView
+  createNativeView(const wgpu::TextureViewDescriptor *descriptor) const;
 
   // Set on a texture created by GPUSharedTextureMemory.createTexture(): the
   // import it aliases, which importExternalTexture({ source: texture }) needs
@@ -192,7 +198,7 @@ private:
   wgpu::Texture _instance;
   std::string _label;
   bool _reportsMemoryPressure = true;
-  std::weak_ptr<SurfaceInfo> _surfaceInfo;
+  std::shared_ptr<std::shared_mutex> _surfaceMutex;
   std::shared_ptr<native_frame::SharedTextureOrigin> _sharedTextureOrigin;
 };
 

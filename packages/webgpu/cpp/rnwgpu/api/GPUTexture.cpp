@@ -1,18 +1,28 @@
 #include "GPUTexture.h"
 
 #include <memory>
+#include <mutex>
 
 #include "Convertors.h"
-#include "SurfaceRegistry.h"
 
 namespace rnwgpu {
 
 void GPUTexture::destroy() {
-  if (auto surfaceInfo = _surfaceInfo.lock()) {
-    surfaceInfo->withSurfaceLock([this]() { _instance.Destroy(); });
+  if (_surfaceMutex) {
+    std::unique_lock<std::shared_mutex> lock(*_surfaceMutex);
+    _instance.Destroy();
     return;
   }
   _instance.Destroy();
+}
+
+wgpu::TextureView GPUTexture::createNativeView(
+    const wgpu::TextureViewDescriptor *descriptor) const {
+  if (_surfaceMutex) {
+    std::unique_lock<std::shared_mutex> lock(*_surfaceMutex);
+    return _instance.CreateView(descriptor);
+  }
+  return _instance.CreateView(descriptor);
 }
 
 std::shared_ptr<GPUTextureView> GPUTexture::createView(
@@ -23,13 +33,7 @@ std::shared_ptr<GPUTextureView> GPUTexture::createView(
     throw std::runtime_error("GPUTextureView.createView(): couldn't access "
                              "GPUTextureViewDescriptor");
   }
-  wgpu::TextureView view;
-  if (auto surfaceInfo = _surfaceInfo.lock()) {
-    view = surfaceInfo->withSurfaceLock(
-        [this, &desc]() { return _instance.CreateView(&desc); });
-  } else {
-    view = _instance.CreateView(&desc);
-  }
+  auto view = createNativeView(&desc);
   return std::make_shared<GPUTextureView>(
       view,
       descriptor.has_value() ? descriptor.value()->label.value_or("") : "");

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <utility>
 
@@ -79,38 +81,48 @@ wgpu::Surface WebGPURuntime::makeSurface(const wgpu::Instance &, void *) {
 
 namespace {
 
-TEST(SurfaceInfoTest, WithSurfaceLockSerializesCreateViewAndDetach) {
+TEST(SurfaceInfoTest, SurfaceMutexSerializesCreateViewAndDetach) {
   auto info = std::make_shared<rnwgpu::SurfaceInfo>(nullptr, 256, 256);
+  auto mutex = info->surfaceMutex();
+  ASSERT_NE(mutex, nullptr);
 
   // Mirrors Dawn's TextureBase::mTextureViewCache (std::unique_ptr<LRUCache>):
   // SwapChain::DetachFromSurfaceImpl() -> mTexture->APIDestroy() resets it on
   // the UI thread during SurfaceInfo::detach(), while GPUTexture::createView()
-  // reads and mutates it on the JS or worklet thread.
+  // and VideoFrameBlit::copy() mutate it on the JS or worklet thread.
   auto viewCache = std::make_unique<int>(0);
   std::atomic<int> inCreateView{0};
+  std::atomic<int> createViewCalls{0};
+  std::atomic<int> releaseCalls{0};
   std::atomic<int> overlapCount{0};
+  std::atomic<bool> renderReady{false};
   std::atomic<bool> stop{false};
 
   gOnSurfaceRelease = [&](WGPUSurface) {
+    releaseCalls.fetch_add(1, std::memory_order_relaxed);
     if (inCreateView.load(std::memory_order_acquire) != 0) {
       overlapCount.fetch_add(1, std::memory_order_relaxed);
     }
-    // Reset and re-arm the simulated view cache under SurfaceInfo::_mutex.
     viewCache.reset();
     viewCache = std::make_unique<int>(1);
   };
 
   std::thread renderThread([&]() {
+    renderReady.store(true, std::memory_order_release);
     while (!stop.load(std::memory_order_relaxed)) {
-      info->withSurfaceLock([&]() {
-        inCreateView.fetch_add(1, std::memory_order_acq_rel);
-        if (viewCache) {
-          *viewCache += 1;
-        }
-        inCreateView.fetch_sub(1, std::memory_order_acq_rel);
-      });
+      std::unique_lock<std::shared_mutex> lock(*mutex);
+      inCreateView.fetch_add(1, std::memory_order_acq_rel);
+      createViewCalls.fetch_add(1, std::memory_order_relaxed);
+      if (viewCache) {
+        *viewCache += 1;
+      }
+      inCreateView.fetch_sub(1, std::memory_order_acq_rel);
     }
   });
+
+  while (!renderReady.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
 
   auto fakeSurface = reinterpret_cast<WGPUSurface>(0x1);
   auto fakeWindow = reinterpret_cast<void *>(0x2);
@@ -126,13 +138,63 @@ TEST(SurfaceInfoTest, WithSurfaceLockSerializesCreateViewAndDetach) {
   renderThread.join();
   gOnSurfaceRelease = nullptr;
 
+  EXPECT_GT(createViewCalls.load(), 0);
+  EXPECT_EQ(releaseCalls.load(), 10000);
   EXPECT_EQ(overlapCount.load(), 0);
 }
 
-TEST(SurfaceInfoTest, WithSurfaceLockForwardsReturnValue) {
-  rnwgpu::SurfaceInfo info(nullptr, 128, 128);
-  const int value = info.withSurfaceLock([]() { return 42; });
-  EXPECT_EQ(value, 42);
+TEST(SurfaceInfoTest, SurfaceMutexSerializesCreateViewAndDestructor) {
+  std::atomic<int> inCreateView{0};
+  std::atomic<int> createViewCalls{0};
+  std::atomic<int> releaseCalls{0};
+  std::atomic<int> overlapCount{0};
+
+  auto fakeSurface = reinterpret_cast<WGPUSurface>(0x1);
+  auto fakeWindow = reinterpret_cast<void *>(0x2);
+
+  for (int i = 0; i < 2000; ++i) {
+    auto info = std::make_shared<rnwgpu::SurfaceInfo>(nullptr, 256, 256);
+    auto mutex = info->surfaceMutex();
+    info->attachSurface(fakeWindow, wgpu::Surface::Acquire(fakeSurface),
+                        [](void *) {});
+    info->applyPendingAttach(/* supersedeInFlightFrame = */ true);
+
+    std::atomic<bool> renderReady{false};
+    std::atomic<bool> stop{false};
+
+    gOnSurfaceRelease = [&](WGPUSurface) {
+      releaseCalls.fetch_add(1, std::memory_order_relaxed);
+      if (inCreateView.load(std::memory_order_acquire) != 0) {
+        overlapCount.fetch_add(1, std::memory_order_relaxed);
+      }
+    };
+
+    std::thread renderThread([&]() {
+      renderReady.store(true, std::memory_order_release);
+      while (!stop.load(std::memory_order_relaxed)) {
+        std::unique_lock<std::shared_mutex> lock(*mutex);
+        inCreateView.fetch_add(1, std::memory_order_acq_rel);
+        createViewCalls.fetch_add(1, std::memory_order_relaxed);
+        inCreateView.fetch_sub(1, std::memory_order_acq_rel);
+      }
+    });
+
+    while (!renderReady.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+
+    // Drop the last strong reference to SurfaceInfo while the render thread is
+    // holding the shared surfaceMutex (as a retained GPUTexture does).
+    info.reset();
+
+    stop.store(true, std::memory_order_relaxed);
+    renderThread.join();
+  }
+  gOnSurfaceRelease = nullptr;
+
+  EXPECT_GT(createViewCalls.load(), 0);
+  EXPECT_EQ(releaseCalls.load(), 2000);
+  EXPECT_EQ(overlapCount.load(), 0);
 }
 
 } // namespace

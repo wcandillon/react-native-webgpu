@@ -91,14 +91,19 @@ public:
         _releaseSurfaceOnUnconfigure(releaseSurfaceOnUnconfigure) {}
 
   ~SurfaceInfo() {
-    // Drop the Dawn objects before releasing the native surfaces they borrow.
-    _surface = nullptr;
+    // Drop the Dawn objects under the shared surface mutex before releasing
+    // the native surfaces they borrow, so a retained GPUTexture or
+    // VideoFrameBlit cannot call CreateView() concurrently with ~Surface().
+    {
+      std::unique_lock<std::shared_mutex> lock(*_mutex);
+      _surface = nullptr;
 #if defined(__ANDROID__)
-    // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
-    _surfaceDevice = nullptr;
+      // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
+      _surfaceDevice = nullptr;
 #endif
-    _pendingSurface = nullptr;
-    _texture = nullptr;
+      _pendingSurface = nullptr;
+      _texture = nullptr;
+    }
     if (_pendingReleaser && _pendingNativeSurface) {
       _pendingReleaser(_pendingNativeSurface);
     }
@@ -118,7 +123,7 @@ public:
     void *replacedSurface = nullptr;
     NativeSurfaceReleaser replacedReleaser;
     {
-      std::unique_lock<std::shared_mutex> lock(_mutex);
+      std::unique_lock<std::shared_mutex> lock(*_mutex);
       if (_hasPendingAttach) {
         // Replaced before it was ever adopted.
         replacedSurface = _pendingNativeSurface;
@@ -139,12 +144,12 @@ public:
   // when the canvas mounted, which configure() is checked against (see
   // GPUCanvasContext::configure). Unset until a view attaches.
   void setLayerColorSpace(CanvasLayerColorSpace colorSpace) {
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     _layerColorSpace = colorSpace;
   }
 
   std::optional<CanvasLayerColorSpace> getLayerColorSpace() {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     return _layerColorSpace;
   }
 #endif
@@ -163,7 +168,7 @@ public:
   // that tracks canvas.width/height (like on the web), see
   // GPUCanvasContext::getCurrentTexture.
   void resize(int newWidth, int newHeight) {
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     _width = newWidth;
     _height = newHeight;
   }
@@ -187,7 +192,7 @@ public:
     void *replacedSurface = nullptr;
     NativeSurfaceReleaser replacedReleaser;
     {
-      std::unique_lock<std::shared_mutex> lock(_mutex);
+      std::unique_lock<std::shared_mutex> lock(*_mutex);
       if (supersedeInFlightFrame) {
         _frameInFlight = false;
         _acquiredFromSurface = false;
@@ -241,7 +246,7 @@ public:
         dawn::native::metal::WaitForCommandsToBeScheduled(device.Get());
       }
 #endif
-      std::unique_lock<std::shared_mutex> lock(_mutex);
+      std::unique_lock<std::shared_mutex> lock(*_mutex);
       // Present only if the blitted texture is still the surface's current
       // one. The epoch changes on any acquire, present, configure, detach, or
       // adoption, so a frame that started - even one that already completed -
@@ -264,7 +269,7 @@ public:
   void configure(wgpu::SurfaceConfiguration &newConfig,
                  std::vector<wgpu::TextureFormat> viewFormats) {
     applyPendingAttach(/* supersedeInFlightFrame = */ true);
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     _viewFormats = std::move(viewFormats);
     _config = newConfig;
     // The caller's viewFormats storage dies with the call; point the stored
@@ -287,7 +292,7 @@ public:
 
   // Resize the drawing buffer (canvas.width/height changed).
   void reconfigure(int newWidth, int newHeight) {
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     if (_config.device == nullptr) {
       return;
     }
@@ -299,7 +304,7 @@ public:
   }
 
   void unconfigure() {
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     if (_surface) {
       if (_releaseSurfaceOnUnconfigure) {
         // Destroy the surface, and so its swapchain, while their device is
@@ -322,7 +327,7 @@ public:
   }
 
   bool isConfigured() {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     return _config.device != nullptr;
   }
 
@@ -345,7 +350,7 @@ public:
   // commit, so that decision is not forgotten.
   void releaseSurfaceForDevice(const wgpu::Device &device) {
 #if defined(__ANDROID__)
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     if (!_surface || !_surfaceDevice || _surfaceDevice.Get() != device.Get()) {
       return;
     }
@@ -363,7 +368,7 @@ public:
   // the native view's teardown when a surface exists, the JS Canvas cleanup
   // otherwise (see RNWebGPU::destroyContext).
   bool hasNativeSurface() {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     return _nativeSurface != nullptr || _hasPendingAttach;
   }
 
@@ -376,7 +381,7 @@ public:
     // Start-of-frame boundary; a new acquire supersedes any previous frame
     // that never presented.
     applyPendingAttach(/* supersedeInFlightFrame = */ true);
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     if (_config.device == nullptr) {
       throw std::runtime_error(
           "[WebGPU] getCurrentTexture() called on a canvas context that is "
@@ -411,7 +416,7 @@ public:
   // adoption: the next getCurrentTexture() supersedes it, as an uncached call
   // would.
   bool isCurrentFrame(uint64_t frameEpoch) {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     return _frameInFlight && !_hasPendingAttach && _frameEpoch == frameEpoch;
   }
 
@@ -427,7 +432,7 @@ public:
     // under a shared lock, then wait without holding it (the wait can block).
     wgpu::Device device;
     {
-      std::shared_lock<std::shared_mutex> lock(_mutex);
+      std::shared_lock<std::shared_mutex> lock(*_mutex);
       device = _config.device;
     }
     if (device) {
@@ -438,7 +443,7 @@ public:
     std::function<void()> framePresented;
 #endif
     {
-      std::unique_lock<std::shared_mutex> lock(_mutex);
+      std::unique_lock<std::shared_mutex> lock(*_mutex);
       if (_surface && _acquiredFromSurface) {
         _surface.Present();
 #if defined(__ANDROID__)
@@ -458,32 +463,30 @@ public:
   }
 
   NativeInfo getNativeInfo() {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     // A surface that is still pending adoption is the one callers should see.
     void *native = _hasPendingAttach ? _pendingNativeSurface : _nativeSurface;
     return {.nativeSurface = native, .width = _width, .height = _height};
   }
 
   Size getSize() {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     return {.width = _width, .height = _height};
   }
 
   wgpu::SurfaceConfiguration getConfig() {
-    std::shared_lock<std::shared_mutex> lock(_mutex);
+    std::shared_lock<std::shared_mutex> lock(*_mutex);
     return _config;
   }
 
-  // Serializes operations on a texture acquired from this surface (such as
-  // GPUTexture::createView and GPUTexture::destroy) against detach(),
-  // unconfigure(), and reconfigure(). On Vulkan/Android, dropping _surface
-  // runs SwapChain::DetachFromSurfaceImpl() -> mTexture->APIDestroy(), which
-  // resets TextureBase's view LRUCache on the UI thread; running CreateView()
+  // Shared mutex serializing operations on swapchain textures acquired from
+  // this surface (such as GPUTexture::createView, GPUTexture::destroy, and
+  // VideoFrameBlit::copy) against detach(), unconfigure(), reconfigure(), and
+  // ~SurfaceInfo(). On Vulkan/Android, dropping _surface runs
+  // SwapChain::DetachFromSurfaceImpl() -> mTexture->APIDestroy(), which resets
+  // TextureBase's view LRUCache on the UI thread; running CreateView()
   // concurrently on a JS or worklet thread races on that cache.
-  template <typename Fn> auto withSurfaceLock(Fn &&fn) const -> decltype(fn()) {
-    std::unique_lock<std::shared_mutex> lock(_mutex);
-    return std::forward<Fn>(fn)();
-  }
+  std::shared_ptr<std::shared_mutex> surfaceMutex() const { return _mutex; }
 
 #if defined(__ANDROID__)
   // Invoked from the presenting thread (never under _mutex) after each frame
@@ -492,7 +495,7 @@ public:
   // uses it to vote the display's refresh rate while the canvas animates
   // (see SurfaceFrameRateVote.java). Pass nullptr to unregister.
   void setFramePresentedCallback(std::function<void()> cb) {
-    std::unique_lock<std::shared_mutex> lock(_mutex);
+    std::unique_lock<std::shared_mutex> lock(*_mutex);
     _framePresented = std::move(cb);
   }
 #endif
@@ -502,7 +505,7 @@ private:
     void *releasedSurfaces[2] = {nullptr, nullptr};
     NativeSurfaceReleaser releasers[2];
     {
-      std::unique_lock<std::shared_mutex> lock(_mutex);
+      std::unique_lock<std::shared_mutex> lock(*_mutex);
       // The platform is tearing surfaces down; a not-yet-adopted attach is
       // stale, cancel it.
       if (_hasPendingAttach) {
@@ -671,7 +674,8 @@ private:
     }
   }
 
-  mutable std::shared_mutex _mutex;
+  std::shared_ptr<std::shared_mutex> _mutex =
+      std::make_shared<std::shared_mutex>();
 #if defined(__ANDROID__)
   // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
   // The device _surface was last configured with. Dawn keeps a swapchain for
