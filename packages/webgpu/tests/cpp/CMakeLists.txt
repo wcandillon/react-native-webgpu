@@ -25,6 +25,7 @@ add_executable(
   cpp-tests
   DawnBlobCacheTest.cpp
   DawnEventPumpTest.cpp
+  SurfaceInfoTest.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnBlobCache.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnEventPump.cpp
 )
