@@ -3,10 +3,17 @@
 #include <memory>
 
 #include "Convertors.h"
+#include "SurfaceRegistry.h"
 
 namespace rnwgpu {
 
-void GPUTexture::destroy() { _instance.Destroy(); }
+void GPUTexture::destroy() {
+  if (auto surfaceInfo = _surfaceInfo.lock()) {
+    surfaceInfo->withSurfaceLock([this]() { _instance.Destroy(); });
+    return;
+  }
+  _instance.Destroy();
+}
 
 std::shared_ptr<GPUTextureView> GPUTexture::createView(
     std::optional<std::shared_ptr<GPUTextureViewDescriptor>> descriptor) {
@@ -16,7 +23,13 @@ std::shared_ptr<GPUTextureView> GPUTexture::createView(
     throw std::runtime_error("GPUTextureView.createView(): couldn't access "
                              "GPUTextureViewDescriptor");
   }
-  auto view = _instance.CreateView(&desc);
+  wgpu::TextureView view;
+  if (auto surfaceInfo = _surfaceInfo.lock()) {
+    view = surfaceInfo->withSurfaceLock(
+        [this, &desc]() { return _instance.CreateView(&desc); });
+  } else {
+    view = _instance.CreateView(&desc);
+  }
   return std::make_shared<GPUTextureView>(
       view,
       descriptor.has_value() ? descriptor.value()->label.value_or("") : "");

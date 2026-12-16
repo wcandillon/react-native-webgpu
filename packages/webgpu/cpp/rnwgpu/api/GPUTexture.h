@@ -22,14 +22,18 @@ namespace native_frame {
 struct SharedTextureOrigin;
 } // namespace native_frame
 
+class SurfaceInfo;
+
 class GPUTexture : public NativeObject<GPUTexture> {
 public:
   static constexpr const char *CLASS_NAME = "GPUTexture";
 
   explicit GPUTexture(wgpu::Texture instance, std::string label,
-                      bool reportsMemoryPressure = true)
+                      bool reportsMemoryPressure = true,
+                      std::weak_ptr<SurfaceInfo> surfaceInfo = {})
       : NativeObject(CLASS_NAME), _instance(instance), _label(label),
-        _reportsMemoryPressure(reportsMemoryPressure) {}
+        _reportsMemoryPressure(reportsMemoryPressure),
+        _surfaceInfo(std::move(surfaceInfo)) {}
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -188,6 +192,7 @@ private:
   wgpu::Texture _instance;
   std::string _label;
   bool _reportsMemoryPressure = true;
+  std::weak_ptr<SurfaceInfo> _surfaceInfo;
   std::shared_ptr<native_frame::SharedTextureOrigin> _sharedTextureOrigin;
 };
 

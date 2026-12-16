@@ -474,6 +474,17 @@ public:
     return _config;
   }
 
+  // Serializes operations on a texture acquired from this surface (such as
+  // GPUTexture::createView and GPUTexture::destroy) against detach(),
+  // unconfigure(), and reconfigure(). On Vulkan/Android, dropping _surface
+  // runs SwapChain::DetachFromSurfaceImpl() -> mTexture->APIDestroy(), which
+  // resets TextureBase's view LRUCache on the UI thread; running CreateView()
+  // concurrently on a JS or worklet thread races on that cache.
+  template <typename Fn> auto withSurfaceLock(Fn &&fn) const -> decltype(fn()) {
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+    return std::forward<Fn>(fn)();
+  }
+
 #if defined(__ANDROID__)
   // Invoked from the presenting thread (never under _mutex) after each frame
   // presentFrame() shows on the attached surface; the blit of the last
