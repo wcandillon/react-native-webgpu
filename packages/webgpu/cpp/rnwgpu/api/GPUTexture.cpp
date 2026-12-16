@@ -1,12 +1,29 @@
 #include "GPUTexture.h"
 
 #include <memory>
+#include <mutex>
 
 #include "Convertors.h"
 
 namespace rnwgpu {
 
-void GPUTexture::destroy() { _instance.Destroy(); }
+void GPUTexture::destroy() {
+  if (_surfaceMutex) {
+    std::unique_lock<std::shared_mutex> lock(*_surfaceMutex);
+    _instance.Destroy();
+    return;
+  }
+  _instance.Destroy();
+}
+
+wgpu::TextureView GPUTexture::createNativeView(
+    const wgpu::TextureViewDescriptor *descriptor) const {
+  if (_surfaceMutex) {
+    std::unique_lock<std::shared_mutex> lock(*_surfaceMutex);
+    return _instance.CreateView(descriptor);
+  }
+  return _instance.CreateView(descriptor);
+}
 
 std::shared_ptr<GPUTextureView> GPUTexture::createView(
     std::optional<std::shared_ptr<GPUTextureViewDescriptor>> descriptor) {
@@ -16,7 +33,7 @@ std::shared_ptr<GPUTextureView> GPUTexture::createView(
     throw std::runtime_error("GPUTextureView.createView(): couldn't access "
                              "GPUTextureViewDescriptor");
   }
-  auto view = _instance.CreateView(&desc);
+  auto view = createNativeView(&desc);
   return std::make_shared<GPUTextureView>(
       view,
       descriptor.has_value() ? descriptor.value()->label.value_or("") : "");

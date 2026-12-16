@@ -115,7 +115,8 @@ std::shared_ptr<GPUTexture> GPUCanvasContext::getCurrentTexture() {
 
   // Pass reportsMemoryPressure=false to avoid triggering spurious Hermes GC
   // cycles every frame since the canvas texture doesn't own the buffer.
-  _currentTexture = std::make_shared<GPUTexture>(texture, "", false);
+  _currentTexture = std::make_shared<GPUTexture>(
+      texture, "", false, _surfaceInfo->surfaceMutex());
   return _currentTexture;
 }
 

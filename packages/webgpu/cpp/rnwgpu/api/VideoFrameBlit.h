@@ -5,6 +5,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -55,6 +56,7 @@ public:
     Alpha alpha = Alpha::Opaque;
     // The destination region.
     wgpu::Texture texture;
+    std::shared_ptr<std::shared_mutex> surfaceMutex;
     uint32_t mipLevel = 0;
     uint32_t dstX = 0;
     uint32_t dstY = 0;
@@ -179,7 +181,13 @@ public:
     viewDesc.baseArrayLayer = 0;
     viewDesc.arrayLayerCount = 1;
     viewDesc.dimension = wgpu::TextureViewDimension::e2D;
-    wgpu::TextureView target = request.texture.CreateView(&viewDesc);
+    wgpu::TextureView target;
+    if (request.surfaceMutex) {
+      std::unique_lock<std::shared_mutex> lock(*request.surfaceMutex);
+      target = request.texture.CreateView(&viewDesc);
+    } else {
+      target = request.texture.CreateView(&viewDesc);
+    }
 
     // The rest of the texture is left untouched: the pass loads the existing
     // contents and the viewport and scissor confine the draw to the region.

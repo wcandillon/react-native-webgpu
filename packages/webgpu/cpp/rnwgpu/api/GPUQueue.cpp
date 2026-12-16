@@ -161,6 +161,7 @@ void GPUQueue::copyVideoFrameToTexture(
   request.rotation = rotation;
   request.mirrored = source.mirrored.value_or(false);
   request.texture = destination.texture->get();
+  request.surfaceMutex = destination.texture->surfaceMutex();
   request.mipLevel = coordinate(destination.mipLevel.value_or(0), "mipLevel");
   wgpu::Origin3D dstOrigin{};
   Convertor conv;
@@ -529,6 +530,7 @@ async::AsyncTaskHandle GPUQueue::drawElementImageToTexture(
                                         ? VideoFrameBlit::Alpha::Premultiplied
                                         : VideoFrameBlit::Alpha::Straight;
                 blitRequest.texture = dst.texture;
+                blitRequest.surfaceMutex = gpuTexture->surfaceMutex();
                 blitRequest.mipLevel = dst.mipLevel;
                 blitRequest.dstX = dst.origin.x;
                 blitRequest.dstY = dst.origin.y;
