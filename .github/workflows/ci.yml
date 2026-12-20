@@ -481,24 +481,11 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
-      - name: Install NDK
-        uses: nttld/setup-ndk@afb4c9964b521afb97c864b7d40b11e6911bd410 # v1.5.0
-        id: setup-ndk
-        with:
-          ndk-version: r27d
-
-      - name: Set ANDROID_NDK
-        run: echo "ANDROID_NDK=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
-
+      # Gradle installs the NDK version selected by react-native-test-app.
       - name: Setup Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
-
-      - name: Finalize Android SDK
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          echo "sdk.dir=$ANDROID_HOME" > apps/example/android/local.properties
 
       - name: Cache Gradle
         uses: actions/cache@v4
