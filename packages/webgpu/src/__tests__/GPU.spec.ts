@@ -52,6 +52,33 @@ describe("Adapter", () => {
     });
     expect(result).toBe(true);
   });
+  // A compatibility device lacks this feature, whatever the GPU can do.
+  it("requestAdapter featureLevel", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const hasCore = (options?: GPURequestAdapterOptions) =>
+        gpu.requestAdapter(options).then((adapter) =>
+          adapter!.requestDevice().then((device) => {
+            const core = device.features.has("core-features-and-limits");
+            device.destroy();
+            return core;
+          }),
+        );
+      return Promise.all([
+        hasCore(),
+        hasCore({ featureLevel: "core" }),
+        hasCore({ featureLevel: "compatibility" }),
+      ]);
+    });
+    expect(result).toEqual([true, true, false]);
+  });
+  it("requestAdapter with an unknown featureLevel", async () => {
+    const result = await client.eval(({ gpu }) => {
+      return gpu
+        .requestAdapter({ featureLevel: "foobar" })
+        .then((adapter) => adapter === null);
+    });
+    expect(result).toBe(true);
+  });
   it("requestAdapter (6)", async () => {
     const result = await client.eval(({ gpu }) => {
       return gpu.requestAdapter().then((adapter) => {

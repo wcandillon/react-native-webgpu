@@ -44,6 +44,16 @@ const adapter = await navigator.gpu.requestAdapter();
 const device = await adapter!.requestDevice();
 ```
 
+Some older Android GPUs miss one of WebGPU's core limits (a PowerVR GE8320 stops at 4096 px textures), and `requestAdapter()` resolves to `null` there. Ask for the compatibility level when there is no core adapter:
+
+```tsx
+const adapter =
+  (await navigator.gpu.requestAdapter()) ??
+  (await navigator.gpu.requestAdapter({ featureLevel: "compatibility" }));
+```
+
+A compatibility device has lower default limits and a few more validation rules. `device.features.has("core-features-and-limits")` tells the two apart.
+
 Rendering happens inside a [`Canvas`](/api/canvas) view. The typical loop is:
 
 1. Get a WebGPU context from the canvas ref
