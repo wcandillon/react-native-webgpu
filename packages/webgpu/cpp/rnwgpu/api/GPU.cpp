@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -32,13 +33,30 @@ async::AsyncTaskHandle GPU::requestAdapter(
 #endif
   aOptions.backendType = kDefaultBackendType;
 
+  // "core" is the default. "compatibility" also finds the GPUs that miss a
+  // core limit (textures of 4096 px on a PowerVR GE8320, 4 color attachments
+  // on a Mali-G71). Any other level resolves to null, as in the spec.
+  const std::string featureLevel =
+      options.has_value() ? options.value()->featureLevel.value_or("core")
+                          : "core";
+  const bool isKnownLevel =
+      featureLevel == "core" || featureLevel == "compatibility";
+  aOptions.featureLevel = featureLevel == "compatibility"
+                              ? wgpu::FeatureLevel::Compatibility
+                              : wgpu::FeatureLevel::Core;
+
   // Per-runtime context: async ops requested on this runtime resolve on this
   // runtime's own thread (see RuntimeContext).
   auto context = async::RuntimeContext::getOrCreate(runtime, _instance);
   return context->postTask(
-      [this, aOptions,
+      [this, aOptions, isKnownLevel,
        context](const async::AsyncTaskHandle::ResolveFunction &resolve,
-                const async::AsyncTaskHandle::RejectFunction &reject) {
+                const async::AsyncTaskHandle::RejectFunction &reject)
+          -> std::optional<wgpu::Future> {
+        if (!isKnownLevel) {
+          resolve([](jsi::Runtime &) { return jsi::Value::null(); });
+          return std::nullopt;
+        }
         return _instance.RequestAdapter(
             &aOptions, wgpu::CallbackMode::AllowSpontaneous,
             [context, resolve, reject](wgpu::RequestAdapterStatus status,

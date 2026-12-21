@@ -44,6 +44,40 @@ const adapter = await navigator.gpu.requestAdapter();
 const device = await adapter!.requestDevice();
 ```
 
+Some older Android GPUs fall short of WebGPU's core requirements.
+For instance, the PowerVR GE8320 supports textures up to 4096 px,
+while WebGPU requires 8192 px. On these devices, `requestAdapter()`
+resolves to `null`.
+
+If your application can run with lower limits and stricter validation
+rules, you can opt into [compatibility mode](https://www.w3.org/TR/webgpu/#dom-gpurequestadapteroptions-featurelevel).
+You can still request a core device whenever the adapter supports it.
+
+```tsx
+const adapter = await navigator.gpu.requestAdapter({
+  featureLevel: "compatibility",
+});
+
+if (!adapter) {
+  throw new Error("WebGPU is unavailable");
+}
+
+const supportsCore = adapter.features.has("core-features-and-limits");
+
+const device = await adapter.requestDevice({
+  requiredFeatures: supportsCore ? ["core-features-and-limits"] : [],
+});
+```
+
+This gives you a core device whenever possible and a compatibility
+device otherwise, with a single adapter request.
+
+You can check which mode the device is running in at any time.
+
+```tsx
+const isCompatibility = !device.features.has("core-features-and-limits");
+```
+
 Rendering happens inside a [`Canvas`](/api/canvas) view. The typical loop is:
 
 1. Get a WebGPU context from the canvas ref

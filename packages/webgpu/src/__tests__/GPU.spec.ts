@@ -52,6 +52,55 @@ describe("Adapter", () => {
     });
     expect(result).toBe(true);
   });
+  // A compatibility device lacks this feature, whatever the GPU can do.
+  it("requestAdapter featureLevel", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const hasCore = (options?: GPURequestAdapterOptions) =>
+        gpu.requestAdapter(options).then((adapter) =>
+          adapter!.requestDevice().then((device) => {
+            const core = device.features.has("core-features-and-limits");
+            device.destroy();
+            return core;
+          }),
+        );
+      return Promise.all([
+        hasCore(),
+        hasCore({ featureLevel: "core" }),
+        hasCore({ featureLevel: "compatibility" }),
+      ]);
+    });
+    expect(result).toEqual([true, true, false]);
+  });
+  it("requests a core device from a compatibility adapter when supported", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const core = "core-features-and-limits";
+      return gpu
+        .requestAdapter({ featureLevel: "compatibility" })
+        .then((adapter) => {
+          if (!adapter) {
+            throw new Error("No compatibility adapter");
+          }
+          const supportsCore = adapter.features.has(core);
+          return adapter
+            .requestDevice({ requiredFeatures: supportsCore ? [core] : [] })
+            .then((device) => {
+              const hasCore = device.features.has(core);
+              device.destroy();
+              return { supportsCore, hasCore };
+            });
+        });
+    });
+    // The test harness already created a core device on this GPU.
+    expect(result).toEqual({ supportsCore: true, hasCore: true });
+  });
+  it("requestAdapter with an unknown featureLevel", async () => {
+    const result = await client.eval(({ gpu }) => {
+      return gpu
+        .requestAdapter({ featureLevel: "foobar" })
+        .then((adapter) => adapter === null);
+    });
+    expect(result).toBe(true);
+  });
   it("requestAdapter (6)", async () => {
     const result = await client.eval(({ gpu }) => {
       return gpu.requestAdapter().then((adapter) => {

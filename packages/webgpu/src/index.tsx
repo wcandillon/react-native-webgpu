@@ -230,6 +230,12 @@ declare global {
     ): undefined;
   }
 
+  // In the spec, not in @webgpu/types yet: "core" (the default) or
+  // "compatibility", which also finds the GPUs that miss a core limit.
+  interface GPURequestAdapterOptions {
+    featureLevel?: string;
+  }
+
   // Non-standard, Dawn-only. Lets callers set Dawn device-stage toggles at
   // device creation: adapter.requestDevice({ dawnToggles: { ... } }).
   interface GPUDeviceDescriptor {
