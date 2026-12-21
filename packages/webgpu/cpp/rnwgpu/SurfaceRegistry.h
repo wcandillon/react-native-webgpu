@@ -16,6 +16,7 @@
 #include "webgpu/webgpu_cpp.h"
 
 #include "CanvasColorSpace.h"
+#include "CanvasStats.h"
 #include "WebGPURuntime.h"
 
 #ifdef __APPLE__
@@ -182,6 +183,7 @@ public:
   // swaps the surface under a frame that is genuinely in flight.
   void applyPendingAttach(bool supersedeInFlightFrame = false) {
     bool presentBlit = false;
+    bool blitHasFrame = false;
     uint64_t blitEpoch = 0;
     wgpu::Device device = nullptr;
     void *replacedSurface = nullptr;
@@ -225,6 +227,7 @@ public:
         configureSurfaceLocked(config);
         if (blit) {
           presentBlit = blitOffscreenToSurfaceLocked();
+          blitHasFrame = _offscreenAcquired;
           device = _config.device;
           // Consumed either way; on failure the next frame renders fresh.
           _texture = nullptr;
@@ -236,6 +239,7 @@ public:
       replacedReleaser(replacedSurface);
     }
     if (presentBlit) {
+      const auto start = canvasTimeMs();
 #ifdef __APPLE__
       if (device) {
         dawn::native::metal::WaitForCommandsToBeScheduled(device.Get());
@@ -249,7 +253,9 @@ public:
       // (their newer content stands; presenting here would be a Dawn
       // present-without-acquire error).
       if (_surface && !_frameInFlight && _frameEpoch == blitEpoch) {
-        _surface.Present();
+        // A fallback can exist just because configure() or detach() created
+        // one. Only a buffer handed to the renderer can be its first frame.
+        presentLocked(start, blitHasFrame);
       }
     }
   }
@@ -388,10 +394,14 @@ public:
     if (frameEpoch) {
       *frameEpoch = _frameEpoch;
     }
-    if (_surface) {
+    const auto start = canvasTimeMs();
+    using Acquisition = CanvasFrameStats::Acquisition;
+    const bool triedSurface = _surface != nullptr;
+    if (triedSurface) {
       auto texture = acquireSurfaceTextureLocked();
       if (texture) {
         _acquiredFromSurface = true;
+        _frames.onAcquire(Acquisition::Surface, canvasTimeMs() - start);
         return texture;
       }
       // The surface is transiently unusable (e.g. mid-resize, lost while
@@ -401,6 +411,10 @@ public:
     if (!_texture) {
       _texture = createOffscreenTextureLocked();
     }
+    _offscreenAcquired = true;
+    _frames.onAcquire(triedSurface ? Acquisition::SurfaceFailure
+                                   : Acquisition::Offscreen,
+                      canvasTimeMs() - start);
     return _texture;
   }
 
@@ -422,6 +436,7 @@ public:
   // acquire failure) are dropped. This is also the end-of-frame boundary: it
   // adopts a surface that attached while the frame was in flight.
   void presentFrame() {
+    const auto start = canvasTimeMs();
 #ifdef __APPLE__
     // Ensure command buffers are scheduled before presenting. Read the device
     // under a shared lock, then wait without holding it (the wait can block).
@@ -440,7 +455,7 @@ public:
     {
       std::unique_lock<std::shared_mutex> lock(_mutex);
       if (_surface && _acquiredFromSurface) {
-        _surface.Present();
+        presentLocked(start, true);
 #if defined(__ANDROID__)
         framePresented = _framePresented;
 #endif
@@ -472,6 +487,18 @@ public:
   wgpu::SurfaceConfiguration getConfig() {
     std::shared_lock<std::shared_mutex> lock(_mutex);
     return _config;
+  }
+
+  CanvasStats getStats() const {
+    std::shared_lock<std::shared_mutex> lock(_mutex);
+    CanvasStats stats{canvasTimeMs(), _frames};
+    if (_config.device) {
+      stats.width = _config.width;
+      stats.height = _config.height;
+      stats.format = _config.format;
+      stats.attached = _surface != nullptr;
+    }
+    return stats;
   }
 
 #if defined(__ANDROID__)
@@ -531,7 +558,15 @@ private:
 
   // All *Locked helpers below require _mutex to be held exclusively.
 
+  void presentLocked(double start, bool hasFrame) {
+    const auto status = _surface.Present();
+    if (hasFrame) {
+      _frames.onPresent(status, start, canvasTimeMs());
+    }
+  }
+
   wgpu::Texture createOffscreenTextureLocked() {
+    _offscreenAcquired = false;
     wgpu::TextureDescriptor descriptor;
     // Union with the user's usage so offscreen frames stay compatible with
     // whatever they configured (e.g. CopySrc readbacks). RenderAttachment |
@@ -682,6 +717,8 @@ private:
   NativeSurfaceReleaser _releaser;
   // Offscreen fallback drawing buffer.
   wgpu::Texture _texture = nullptr;
+  bool _offscreenAcquired = false;
+  CanvasFrameStats _frames;
   // Surface attached by the UI thread, awaiting adoption at a frame boundary.
   bool _hasPendingAttach = false;
   void *_pendingNativeSurface = nullptr;
@@ -744,6 +781,21 @@ public:
       return it->second;
     }
     return nullptr;
+  }
+
+  // A read must not create or re-register a surface. StrictMode can retire
+  // the entry before the native view attaches while its context is still live.
+  CanvasStats getCanvasStats(int id) {
+    std::shared_ptr<SurfaceInfo> info;
+    {
+      std::shared_lock<std::shared_mutex> lock(_mutex);
+      if (auto it = _registry.find(id); it != _registry.end()) {
+        info = it->second;
+      } else if (auto retired = _retired.find(id); retired != _retired.end()) {
+        info = retired->second.lock();
+      }
+    }
+    return info ? info->getStats() : CanvasStats{};
   }
 
   void removeSurfaceInfo(int id) {

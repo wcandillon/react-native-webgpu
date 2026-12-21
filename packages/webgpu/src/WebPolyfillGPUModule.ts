@@ -1,3 +1,4 @@
+import type { CanvasStats } from "./types";
 import {
   contextIdToId,
   layoutNativeBufferViewCanvas,
@@ -30,6 +31,33 @@ function getNativeSurface(contextId: number) {
   };
 }
 
+// A stats read must never claim a canvas with getContext() or resize it.
+const contexts = new WeakMap<HTMLCanvasElement, GPUCanvasContext>();
+
+function getCanvasStats(contextId: number): CanvasStats {
+  const canvas = document.getElementById(
+    contextIdToId(contextId),
+  ) as HTMLCanvasElement | null;
+  const config = canvas && contexts.get(canvas)?.getConfiguration?.();
+  const timestamp = performance.now();
+  if (!canvas || !config) {
+    return { timestamp, frames: null, surface: null };
+  }
+  const { width, height } = canvas;
+  return {
+    timestamp,
+    frames: null,
+    surface: {
+      pixelWidth: width,
+      pixelHeight: height,
+      format: config.format,
+      bytesPerBuffer:
+        width * height * (config.format === "rgba16float" ? 8 : 4),
+      attached: true,
+    },
+  };
+}
+
 function makeWebGPUCanvasContext(
   contextId: number,
   width: number,
@@ -57,6 +85,7 @@ function makeWebGPUCanvasContext(
   if (!context) {
     return null;
   }
+  contexts.set(canvas, context);
   // On web there is no manual present; expose a no-op so RNCanvasContext's
   // present() (called after queue.submit() on native) is callable here too.
   return Object.assign(context, { present: () => {} });
@@ -131,6 +160,7 @@ function presentNativeBuffer(viewId: number, frame: unknown) {
 // @ts-expect-error - polyfill for RNWebGPU native module
 window.RNWebGPU = {
   allocateContextId: () => nextContextId++,
+  getCanvasStats,
   getNativeSurface,
   // Unlike native, this can return null; Canvas.getContext() is typed
   // `RNCanvasContext | null` and passes it through.

@@ -89,6 +89,7 @@ export type {
   AndroidTextureViewProps,
   CanvasProps,
   CanvasRef,
+  CanvasStats,
   NativeCanvas,
   RNCanvasContext,
 } from "./Canvas";
@@ -97,6 +98,11 @@ export type {
 export const Canvas = ({ android: _android, ref, ...props }: CanvasProps) => {
   React.useImperativeHandle(ref, () => ({
     getContextId: () => -1,
+    getStats: () => ({
+      timestamp: performance.now(),
+      frames: null,
+      surface: null,
+    }),
     getContext: (_contextName: "webgpu"): RNCanvasContext | null => null,
     getNativeSurface: (): NativeCanvas => {
       throw new Error(`Canvas.getNativeSurface() ${NOT_AVAILABLE_UNDER_JEST}`);

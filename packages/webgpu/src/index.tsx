@@ -23,6 +23,7 @@ import type {
   GPUSharedTextureMemory,
   GPUSharedTextureMemoryDescriptor,
   GPUCopyExternalNativeFrameSourceInfo,
+  CanvasStats,
   NativeCanvas,
   RNCanvasContext,
   VideoPlayer,
@@ -81,6 +82,7 @@ declare global {
     // The id a Canvas about to mount registers under, unique for the life of
     // the process (the native surface registry outlives a reload).
     allocateContextId: () => number;
+    getCanvasStats: (contextId: number) => CanvasStats;
     getNativeSurface: (contextId: number) => NativeCanvas;
     MakeWebGPUCanvasContext: (
       contextId: number,

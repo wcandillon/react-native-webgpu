@@ -12,7 +12,7 @@ import type { Server, WebSocket } from "ws";
 import type { Browser, Page } from "puppeteer";
 
 import type { GPUOffscreenCanvas } from "../Offscreen";
-import type { GpuMemory } from "../types";
+import type { CanvasRef, GpuMemory } from "../types";
 
 import { cubeVertexArray } from "./components/cube";
 import { redFragWGSL, triangleVertWGSL } from "./components/triangle";
@@ -107,6 +107,7 @@ interface GPUTestingContext {
   // drawElementImageToTexture spec (its React tag, its size in points and the
   // device pixel ratio). See apps/example/src/Tests.tsx.
   views?: {
+    canvas: CanvasRef | null;
     probe: number | null;
     probeSize: number;
     pixelRatio: number;

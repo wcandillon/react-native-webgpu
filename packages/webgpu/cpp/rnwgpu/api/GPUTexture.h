@@ -94,30 +94,16 @@ public:
     return _sharedTextureOrigin;
   }
 
-  size_t getMemoryPressure() override {
-    if (!_reportsMemoryPressure) {
-      return sizeof(GPUTexture);
-    }
-    // Calculate approximate memory usage based on texture properties
-    uint32_t width = getWidth();
-    uint32_t height = getHeight();
-    uint32_t depthOrArrayLayers = getDepthOrArrayLayers();
-    uint32_t mipLevelCount = getMipLevelCount();
-    uint32_t sampleCount = getSampleCount();
-
-    // Estimate bytes per pixel based on format
-    // This is a simplified estimate - actual values depend on the specific
-    // format
-    size_t bytesPerPixel = 4; // Default to RGBA8 format
-    wgpu::TextureFormat format = getFormat();
+  // Exact for canvas formats. An estimate for formats such as compressed
+  // textures, where storage is in blocks rather than individual pixels.
+  static size_t estimateBytesPerPixel(wgpu::TextureFormat format) {
     switch (format) {
     case wgpu::TextureFormat::R8Unorm:
     case wgpu::TextureFormat::R8Snorm:
     case wgpu::TextureFormat::R8Uint:
     case wgpu::TextureFormat::R8Sint:
     case wgpu::TextureFormat::Stencil8:
-      bytesPerPixel = 1;
-      break;
+      return 1;
     case wgpu::TextureFormat::R16Unorm:
     case wgpu::TextureFormat::R16Snorm:
     case wgpu::TextureFormat::R16Uint:
@@ -128,8 +114,7 @@ public:
     case wgpu::TextureFormat::RG8Uint:
     case wgpu::TextureFormat::RG8Sint:
     case wgpu::TextureFormat::Depth16Unorm:
-      bytesPerPixel = 2;
-      break;
+      return 2;
     case wgpu::TextureFormat::RGBA8Unorm:
     case wgpu::TextureFormat::RGBA8UnormSrgb:
     case wgpu::TextureFormat::RGBA8Snorm:
@@ -149,8 +134,7 @@ public:
     case wgpu::TextureFormat::Depth24Plus:
     case wgpu::TextureFormat::Depth24PlusStencil8:
     case wgpu::TextureFormat::Depth32Float:
-      bytesPerPixel = 4;
-      break;
+      return 4;
     case wgpu::TextureFormat::RG32Float:
     case wgpu::TextureFormat::RG32Uint:
     case wgpu::TextureFormat::RG32Sint:
@@ -160,17 +144,26 @@ public:
     case wgpu::TextureFormat::RGBA16Sint:
     case wgpu::TextureFormat::RGBA16Float:
     case wgpu::TextureFormat::Depth32FloatStencil8:
-      bytesPerPixel = 8;
-      break;
+      return 8;
     case wgpu::TextureFormat::RGBA32Float:
     case wgpu::TextureFormat::RGBA32Uint:
     case wgpu::TextureFormat::RGBA32Sint:
-      bytesPerPixel = 16;
-      break;
+      return 16;
     default:
-      bytesPerPixel = 4; // Safe default
-      break;
+      return 4;
     }
+  }
+
+  size_t getMemoryPressure() override {
+    if (!_reportsMemoryPressure) {
+      return sizeof(GPUTexture);
+    }
+    uint32_t width = getWidth();
+    uint32_t height = getHeight();
+    uint32_t depthOrArrayLayers = getDepthOrArrayLayers();
+    uint32_t mipLevelCount = getMipLevelCount();
+    uint32_t sampleCount = getSampleCount();
+    size_t bytesPerPixel = estimateBytesPerPixel(getFormat());
 
     // Calculate total memory for all mip levels
     size_t totalMemory = 0;

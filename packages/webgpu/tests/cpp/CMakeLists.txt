@@ -23,6 +23,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(
   cpp-tests
+  CanvasStatsTest.cpp
   DawnBlobCacheTest.cpp
   DawnEventPumpTest.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnBlobCache.cpp
