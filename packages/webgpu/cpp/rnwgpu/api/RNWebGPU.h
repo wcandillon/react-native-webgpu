@@ -14,6 +14,7 @@
 
 #include "ArrayBuffer.h"
 #include "Canvas.h"
+#include "CanvasStats.h"
 #include "CreateNativeBufferFromPointerOptions.h"
 #include "GPU.h"
 #include "GPUCanvasContext.h"
@@ -38,6 +39,49 @@
 namespace rnwgpu {
 
 namespace jsi = facebook::jsi;
+
+template <> struct JSIConverter<CanvasStats> {
+  static jsi::Value toJSI(jsi::Runtime &runtime, const CanvasStats &stats) {
+    const auto &f = stats.frames;
+    jsi::Object frames(runtime);
+    frames.setProperty(runtime, "timeToFirstFrame",
+                       f.timeToFirstFrame ? jsi::Value(*f.timeToFirstFrame)
+                                          : jsi::Value::null());
+    frames.setProperty(runtime, "presented", static_cast<double>(f.presented));
+    frames.setProperty(runtime, "acquired", static_cast<double>(f.acquired));
+    frames.setProperty(runtime, "offscreenAcquisitions",
+                       static_cast<double>(f.offscreenAcquisitions));
+    frames.setProperty(runtime, "acquireFailures",
+                       static_cast<double>(f.acquireFailures));
+    frames.setProperty(runtime, "presentFailures",
+                       static_cast<double>(f.presentFailures));
+    frames.setProperty(runtime, "totalAcquisitionTime", f.totalAcquisitionTime);
+    frames.setProperty(runtime, "totalPresentationTime",
+                       f.totalPresentationTime);
+
+    jsi::Object result(runtime);
+    result.setProperty(runtime, "timestamp", stats.timestamp);
+    result.setProperty(runtime, "frames", std::move(frames));
+    if (stats.format == wgpu::TextureFormat::Undefined) {
+      result.setProperty(runtime, "surface", jsi::Value::null());
+    } else {
+      jsi::Object surface(runtime);
+      surface.setProperty(runtime, "pixelWidth",
+                          static_cast<double>(stats.width));
+      surface.setProperty(runtime, "pixelHeight",
+                          static_cast<double>(stats.height));
+      surface.setProperty(
+          runtime, "format",
+          JSIConverter<wgpu::TextureFormat>::toJSI(runtime, stats.format));
+      surface.setProperty(runtime, "bytesPerBuffer",
+                          static_cast<double>(stats.width) * stats.height *
+                              GPUTexture::estimateBytesPerPixel(stats.format));
+      surface.setProperty(runtime, "attached", stats.attached);
+      result.setProperty(runtime, "surface", std::move(surface));
+    }
+    return result;
+  }
+};
 
 struct Blob {
   std::string blobId;
@@ -548,6 +592,10 @@ public:
     return rnwgpu::SurfaceRegistry::getInstance().allocateContextId();
   }
 
+  CanvasStats getCanvasStats(int contextId) {
+    return SurfaceRegistry::getInstance().getCanvasStats(contextId);
+  }
+
   std::shared_ptr<Canvas> getNativeSurface(int contextId) {
     auto &registry = rnwgpu::SurfaceRegistry::getInstance();
     auto info = registry.getSurfaceInfo(contextId);
@@ -614,6 +662,8 @@ public:
                   &RNWebGPU::createImageBitmap);
     installMethod(runtime, prototype, "allocateContextId",
                   &RNWebGPU::allocateContextId);
+    installMethod(runtime, prototype, "getCanvasStats",
+                  &RNWebGPU::getCanvasStats);
     installMethod(runtime, prototype, "getNativeSurface",
                   &RNWebGPU::getNativeSurface);
     installMethod(runtime, prototype, "destroyContext",

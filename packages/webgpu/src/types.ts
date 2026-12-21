@@ -28,8 +28,45 @@ export type RNCanvasContext = GPUCanvasContext & {
   present: () => void;
 };
 
+/** A synchronous snapshot of a single canvas. All times are in milliseconds. */
+export interface CanvasStats {
+  /** Monotonic time of this read. Subtract two timestamps to get an interval. */
+  readonly timestamp: number;
+  /** Cumulative for the native canvas. Null on web, where the browser presents. */
+  readonly frames: {
+    /** From native canvas creation to the first successful present, or null until then. */
+    readonly timeToFirstFrame: number | null;
+    /** Frames handed to the window, including an offscreen frame copied on attach. */
+    readonly presented: number;
+    /** Drawing buffers acquired by the renderer, including offscreen ones. */
+    readonly acquired: number;
+    /** Acquisitions that returned a fallback texture. */
+    readonly offscreenAcquisitions: number;
+    /** Offscreen acquisitions caused by a failed surface acquisition after retries. */
+    readonly acquireFailures: number;
+    /** Frame presentations for which Dawn returned an error. */
+    readonly presentFailures: number;
+    /** CPU time acquiring drawing buffers, including retries and fallback. */
+    readonly totalAcquisitionTime: number;
+    /** CPU time in native presentation attempts, including the scheduling wait. */
+    readonly totalPresentationTime: number;
+  } | null;
+  /** Current drawing buffer, or null without a known configuration. */
+  readonly surface: {
+    readonly pixelWidth: number;
+    readonly pixelHeight: number;
+    readonly format: GPUTextureFormat;
+    /** One tightly packed color buffer, excluding padding and other buffers. */
+    readonly bytesPerBuffer: number;
+    /** Whether a window surface is active. True for a mounted web canvas. */
+    readonly attached: boolean;
+  } | null;
+}
+
 export interface CanvasRef {
   getContextId: () => number;
+  /** Read the canvas counters and drawing buffer without resetting anything. */
+  getStats(): CanvasStats;
   getContext(contextName: "webgpu"): RNCanvasContext | null;
   getNativeSurface: () => NativeCanvas;
 }

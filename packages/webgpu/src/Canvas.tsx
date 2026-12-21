@@ -5,7 +5,12 @@ import { Platform, View } from "react-native";
 import type { CanvasRef, RNCanvasContext } from "./types";
 import WebGPUNativeView from "./WebGPUViewNativeComponent";
 
-export type { CanvasRef, NativeCanvas, RNCanvasContext } from "./types";
+export type {
+  CanvasRef,
+  CanvasStats,
+  NativeCanvas,
+  RNCanvasContext,
+} from "./types";
 
 // Native hands out the id: it must be unique for the life of the process,
 // not of the JS runtime, as the native surface registry outlives a reload.
@@ -270,6 +275,7 @@ export const Canvas = ({
     ref,
     () => ({
       getContextId: () => contextId,
+      getStats: () => RNWebGPU.getCanvasStats(contextId),
       getNativeSurface: () => {
         return RNWebGPU.getNativeSurface(contextId);
       },

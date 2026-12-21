@@ -8,7 +8,9 @@ import {
   findNodeHandle,
 } from "react-native";
 import {
+  Canvas,
   GPUOffscreenCanvas,
+  useCanvasRef,
   // importDevice,
   // The flags as the package exports them, not the globals of the same name
   // (see the `exportedFlags` spec in Constants.spec.ts).
@@ -50,6 +52,7 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
   // A fixed native view the drawElementImageToTexture spec snapshots: four
   // 32x32pt solid quadrants (red, lime, blue, white), 64x64pt in total.
   const probeRef = useRef<React.ComponentRef<typeof View>>(null);
+  const canvasRef = useCanvasRef();
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -133,6 +136,7 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
               ctx,
               canvas: ctx.canvas,
               views: {
+                canvas: canvasRef.current,
                 probe: findNodeHandle(probeRef.current),
                 probeSize: PROBE_SIZE,
                 pixelRatio: PixelRatio.get(),
@@ -171,7 +175,7 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
       });
     }
     return;
-  }, [adapter, client, device, di3D, moon, saturn]);
+  }, [adapter, canvasRef, client, device, di3D, moon, saturn]);
   if (setupError) {
     return (
       <View style={{ flex: 1, padding: 16, backgroundColor: "white" }}>
@@ -222,6 +226,16 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
           }}
         />
       </View>
+      <Canvas
+        ref={canvasRef}
+        style={{
+          position: "absolute",
+          right: 0,
+          top: 0,
+          width: 16,
+          height: 16,
+        }}
+      />
       <Texture
         texture={texture}
         device={device}

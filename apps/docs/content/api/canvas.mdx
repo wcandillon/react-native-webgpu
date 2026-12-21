@@ -32,6 +32,44 @@ const ref = useRef<CanvasRef>(null);
 
 Call `context.present()` after every `device.queue.submit()` to display the frame. It is not part of the WebGPU spec, runs synchronously on the calling thread, and works the same on the main JS runtime, the UI thread and worklet runtimes. See [Frame presentations](/docs/getting-started/canvas#frame-presentations).
 
+## Canvas statistics
+
+`ref.current.getStats()` returns a synchronous `CanvasStats` snapshot. You can read it before calling `getContext()` and while a worklet renders. Reads leave the canvas and its counters unchanged. Resizing, reconfiguring or replacing the native surface keeps the counters. Remounting the canvas starts a new set.
+
+For example, take two readings from the same canvas to measure its presentation rate over an interval.
+
+```tsx twoslash
+import type { CanvasRef, CanvasStats } from "react-native-webgpu";
+declare const canvas: CanvasRef;
+declare const previous: CanvasStats;
+// ---cut---
+const current = canvas.getStats();
+const elapsed = current.timestamp - previous.timestamp;
+if (previous.frames && current.frames && elapsed > 0) {
+  const count = current.frames.presented - previous.frames.presented;
+  console.log("Presents per second", (1000 * count) / elapsed);
+}
+```
+
+`timestamp` is the monotonic time of the read in milliseconds. On native, `frames` contains the following measurements.
+
+| Field | Meaning |
+| --- | --- |
+| `timeToFirstFrame` | Milliseconds from the first native surface attachment or context request, whichever comes first, to the first successful presentation. `null` until then. |
+| `presented` | Frames Dawn accepted for presentation to the window. This includes the latest offscreen frame if the library copies and presents it when a surface attaches. |
+| `acquired` | Drawing buffers handed to the renderer. Repeated calls to `getCurrentTexture()` that return the cached texture count once. |
+| `offscreenAcquisitions` | Acquisitions that returned a fallback texture because the window was absent or unavailable. |
+| `acquireFailures` | The subset of offscreen acquisitions where an attempt to acquire from the window failed, including any retry. |
+| `presentFailures` | Frame presentations for which Dawn returned an error. Calling `present()` without a drawable has no effect on this count. |
+| `totalAcquisitionTime` | Cumulative CPU time in milliseconds acquiring drawing buffers, including retries and fallback. |
+| `totalPresentationTime` | Cumulative CPU time in milliseconds attempting native presentation, including the wait for Metal to schedule commands. |
+
+These timings measure CPU work and waits. A successful presentation cannot confirm GPU completion or which pixels reached the display. If `acquired` keeps rising while `presented` stays at zero, check `offscreenAcquisitions` and `surface?.attached` to see whether the renderer has a window to draw into.
+
+`surface` is `null` until configured and after `unconfigure()`. It reports the current drawing buffer's `pixelWidth`, `pixelHeight`, `format` and `bytesPerBuffer`. The byte count covers one tightly packed color buffer, excluding padding, additional swapchain buffers and other textures. See [getGpuMemory](/api/gpu-device-extensions#getgpumemory) for device-wide estimates. `attached` indicates whether the canvas has an active window surface.
+
+On web, the browser handles presentation, so `frames` is `null`. A mounted canvas reports `attached: true` when configured. If the browser lacks `getConfiguration()`, `surface` is also `null`.
+
 ## Pixel density
 
 `clientWidth` / `clientHeight` are the layout size in points, `width` / `height` the drawing-buffer size in pixels, which is not scaled to the pixel ratio by default. See [Pixel density](/docs/getting-started/canvas#pixel-density).
