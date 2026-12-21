@@ -71,6 +71,28 @@ describe("Adapter", () => {
     });
     expect(result).toEqual([true, true, false]);
   });
+  it("requests a core device from a compatibility adapter when supported", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const core = "core-features-and-limits";
+      return gpu
+        .requestAdapter({ featureLevel: "compatibility" })
+        .then((adapter) => {
+          if (!adapter) {
+            throw new Error("No compatibility adapter");
+          }
+          const supportsCore = adapter.features.has(core);
+          return adapter
+            .requestDevice({ requiredFeatures: supportsCore ? [core] : [] })
+            .then((device) => {
+              const hasCore = device.features.has(core);
+              device.destroy();
+              return { supportsCore, hasCore };
+            });
+        });
+    });
+    // The test harness already created a core device on this GPU.
+    expect(result).toEqual({ supportsCore: true, hasCore: true });
+  });
   it("requestAdapter with an unknown featureLevel", async () => {
     const result = await client.eval(({ gpu }) => {
       return gpu
