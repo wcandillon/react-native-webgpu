@@ -48,7 +48,9 @@ note() {
 # Read typed JSON values without Node or an optional package such as jq.
 json_string() {
   local value
-  if ! value=$(plutil -extract "$2" raw -expect string -o - "$1"); then
+  # Bash 3.2 fires the inherited ERR trap inside $(...) even under `if !`.
+  # Handle the failure there so an absent optional key does not mark a failure.
+  if ! value=$(plutil -extract "$2" raw -expect string -o - "$1" || exit 1); then
     printf 'error: [react-native-webgpu] Cannot read string %s in %s. Check the package/SDK metadata.\n' "$2" "$1" >&2
     return 1
   fi
