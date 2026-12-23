@@ -47,10 +47,12 @@ note() {
 
 # Read typed JSON values without Node or an optional package such as jq.
 json_string() {
-  if ! plutil -extract "$2" raw -expect string -o - "$1"; then
+  local value
+  if ! value=$(plutil -extract "$2" raw -expect string -o - "$1"); then
     printf 'error: [react-native-webgpu] Cannot read string %s in %s. Check the package/SDK metadata.\n' "$2" "$1" >&2
     return 1
   fi
+  printf '%s\n' "$value"
 }
 
 # json_strings FILE KEY: emit one array element per line, preserving JSON types.
