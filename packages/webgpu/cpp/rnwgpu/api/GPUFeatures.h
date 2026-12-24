@@ -98,12 +98,13 @@ namespace rnwgpu {
   V(DawnTexelCopyBufferRowAlignment, "dawn-texel-copy-buffer-row-alignment")   \
   V(FlexibleTextureViews, "flexible-texture-views")                            \
   V(ChromiumExperimentalSubgroupMatrix,                                        \
-    "chromium-experimental-subgroups-matrix")                                  \
+    "chromium-experimental-subgroup-matrix")                                  \
   V(SharedFenceEGLSync, "shared-fence-egl-sync")                               \
   V(DawnDeviceAllocatorControl, "dawn-device-allocator-control")               \
   V(AdapterPropertiesWGPU, "adapter-properties-wgpu")                          \
   V(SharedBufferMemoryFromWindowsHandle,                                       \
     "shared-buffer-memory-from-windows-handle")                                \
+  V(SharedBufferMemoryHostPointer, "shared-buffer-memory-host-pointer")        \
   V(SharedTextureMemoryD3D12Resource, "shared-texture-memory-d3d12-resource")  \
   V(ChromiumExperimentalSamplingResourceTable,                                 \
     "chromium-experimental-sampling-resource-table")                           \
@@ -115,7 +116,8 @@ namespace rnwgpu {
   V(RenderPassRenderArea, "render-pass-render-area")                           \
   V(AdapterPropertiesDrm, "adapter-properties-drm")                            \
   V(TextureCompressionUnaligned, "texture-compression-unaligned")              \
-  V(DawnAllowUndefinedLoadStoreOp, "dawn-allow-undefined-load-store-op")
+  V(DawnAllowUndefinedLoadStoreOp, "dawn-allow-undefined-load-store-op")       \
+  V(BufferMapWriteExtendedUsages, "buffer-map-write-extended-usages")
 
 static void convertEnumToJSUnion(wgpu::FeatureName inEnum,
                                  std::string *outUnion) {

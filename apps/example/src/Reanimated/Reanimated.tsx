@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 import type { CanvasRef, RNCanvasContext } from "react-native-webgpu";
-import { Canvas } from "react-native-webgpu";
+import { Canvas, requestAnimationFrame } from "react-native-webgpu";
 import type { SharedValue } from "react-native-reanimated";
 import { useSharedValue } from "react-native-reanimated";
 
@@ -91,8 +91,8 @@ export const webGPUDemo = (
 };
 
 interface ReanimatedExampleProps {
-  // Schedules the worklet on a given runtime (e.g. runOnUI for the UI thread,
-  // or runOnRuntime(runtime, ...) for a dedicated worklet runtime).
+  // Schedules the worklet on a given runtime (e.g. scheduleOnUI for the UI thread,
+  // or scheduleOnRuntime(runtime, ...) for a dedicated worklet runtime).
   run: (
     worklet: typeof webGPUDemo,
   ) => (

@@ -1,13 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Button,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import type { AndroidCanvasProps, CanvasRef } from "react-native-webgpu";
+import type {
+  AndroidBackingView,
+  AndroidCanvasProps,
+  CanvasRef,
+} from "react-native-webgpu";
 import { Canvas } from "react-native-webgpu";
 
 import {
@@ -17,24 +22,56 @@ import {
   useDiagnosticLog,
 } from "./surfaceLifecycle";
 
-// Exercises every Android backing-view combination on one mounted Canvas:
-// opaque toggles in place, surfaceType/zOrderOnTop replace the child view and
-// blit the last frame across. Half-transparent red is cleared over a blue
-// stage with a yellow RN overlay on top:
+// Exercises every Android backing-view combination: opaque toggles in place,
+// while the backing view is created when the Canvas mounts, so picking
+// another kind of view remounts it (the kind is its key; the z-order
+// options move a mounted SurfaceView in place on Android 11 and later, and
+// remount it before). Half-transparent red is cleared over a blue stage with
+// a yellow RN overlay on top:
 // - opaque: solid red, overlay visible.
-// - non-opaque TextureView (default): pink, overlay visible.
-// - non-opaque SurfaceView: blends against the window background (black),
+// - translucent TextureView (the default): pink, overlay visible.
+// - translucent SurfaceView: blends against the window background (black),
 //   overlay visible only with zOrderOnTop off (the surface sits below it).
-// - non-opaque SurfaceView + zOrderOnTop: pink, overlay hidden underneath.
-const OPTIONS: { label: string; android?: AndroidCanvasProps }[] = [
-  { label: "auto" },
-  { label: "texture", android: { surfaceType: "TextureView" } },
-  { label: "surface", android: { surfaceType: "SurfaceView" } },
+// - translucent SurfaceView + zOrderOnTop: pink, overlay hidden underneath.
+// - SurfaceView + zOrderMediaOverlay: above the other SurfaceViews below the
+//   window; with a single one, no visible difference.
+// The loop draws 5 frames a second by default; "every frame" switches it to
+// requestAnimationFrame, which on an opaque SurfaceView is the case where the
+// canvas votes the display's refresh rate: on an adaptive display, `dumpsys
+// SurfaceFlinger` then lists the SurfaceView layer with a requestedFrameRate
+// while it draws, and without one a second after the loop stops.
+interface Option {
+  label: string;
+  backingView: AndroidBackingView;
+  zOrderOnTop?: boolean;
+  zOrderMediaOverlay?: boolean;
+}
+
+const OPTIONS: Option[] = [
+  { label: "texture", backingView: "TextureView" },
+  { label: "surface", backingView: "SurfaceView" },
+  { label: "surface on top", backingView: "SurfaceView", zOrderOnTop: true },
   {
-    label: "surface on top",
-    android: { surfaceType: "SurfaceView", zOrderOnTop: true },
+    label: "surface media overlay",
+    backingView: "SurfaceView",
+    zOrderMediaOverlay: true,
   },
 ];
+
+// The `android` prop of an option, with the opacity the switch asks for.
+const androidProps = (option: Option, opaque: boolean): AndroidCanvasProps => {
+  switch (option.backingView) {
+    case "SurfaceView":
+      return {
+        backingView: "SurfaceView",
+        opaque,
+        zOrderOnTop: option.zOrderOnTop,
+        zOrderMediaOverlay: option.zOrderMediaOverlay,
+      };
+    case "TextureView":
+      return { backingView: "TextureView", opaque };
+  }
+};
 
 const CLEAR_COLOR: GPUColor = [0.5, 0, 0, 0.5];
 
@@ -44,8 +81,29 @@ export const TransparencyMode = () => {
   const [option, setOption] = useState(OPTIONS[0]);
   const [opaque, setOpaque] = useState(false);
   const [mounted, setMounted] = useState(true);
+  const [everyFrame, setEveryFrame] = useState(false);
   const [taps, setTaps] = useState(0);
+  // The loop reads the cadence through a ref so that toggling it does not
+  // restart the effect: a second initGPU() would configure the context with a
+  // new device while the first still owns the window, and Vulkan refuses the
+  // surface (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, device lost).
+  const everyFrameRef = useRef(everyFrame);
+  useEffect(() => {
+    everyFrameRef.current = everyFrame;
+  }, [everyFrame]);
 
+  // The key of the Canvas: the kind of backing view, plus its z-order where
+  // that is read at mount.
+  const zOrderAtMount =
+    option.backingView === "SurfaceView" && Number(Platform.Version) < 30;
+  const backingKey = `${option.backingView}-${
+    zOrderAtMount
+      ? `${!!option.zOrderOnTop}-${!!option.zOrderMediaOverlay}`
+      : ""
+  }`;
+
+  // Runs again for each mount of the Canvas: hide/show, and the remount that
+  // picking another kind of view causes.
   useEffect(() => {
     if (!mounted) {
       return;
@@ -67,22 +125,28 @@ export const TransparencyMode = () => {
           running = false;
           return;
         }
-        setTimeout(tick, 200);
+        if (everyFrameRef.current) {
+          requestAnimationFrame(tick);
+        } else {
+          setTimeout(tick, 200);
+        }
       };
       tick();
     })();
     return () => {
       running = false;
     };
-  }, [append, mounted]);
+  }, [append, mounted, backingKey]);
 
   return (
     <View style={diagnosticStyles.container}>
       <View style={diagnosticStyles.controls}>
         <Text style={diagnosticStyles.description}>
           Half-transparent red over blue. TextureView keeps the yellow RN
-          overlay visible. A SurfaceView on top blends over it. Options update
-          the same mounted Canvas; use hide/show to test a fresh mount.
+          overlay visible. A SurfaceView on top blends over it. Picking another
+          kind of view remounts the Canvas; opaque (and, on Android 11 and
+          later, the z-order options) updates it in place. Use hide/show to test
+          a fresh mount.
         </Text>
         <View style={styles.buttons}>
           {OPTIONS.map((value) => (
@@ -105,6 +169,11 @@ export const TransparencyMode = () => {
             title={mounted ? "hide canvas" : "show canvas"}
             onPress={() => setMounted((value) => !value)}
           />
+          <Button
+            testID="toggle-loop"
+            title={everyFrame ? "loop: every frame" : "loop: 5 fps"}
+            onPress={() => setEveryFrame((value) => !value)}
+          />
         </View>
         <Text testID="view-status" style={diagnosticStyles.description}>
           view: {option.label} opaque: {String(opaque)} overlay taps: {taps}
@@ -113,10 +182,10 @@ export const TransparencyMode = () => {
       <View style={styles.stage}>
         {mounted && (
           <Canvas
+            key={backingKey}
             ref={ref}
             style={diagnosticStyles.canvas}
-            opaque={opaque}
-            android={option.android}
+            android={androidProps(option, opaque)}
           />
         )}
         <Pressable

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <optional>
+#include <string>
 
 #include "webgpu/webgpu_cpp.h"
 
@@ -12,6 +14,9 @@ namespace jsi = facebook::jsi;
 namespace rnwgpu {
 
 struct GPURequestAdapterOptions {
+  // A plain string, not an enum: the spec makes an unknown level resolve to
+  // null, where an enum conversion would throw (see GPU::requestAdapter).
+  std::optional<std::string> featureLevel; // "core" | "compatibility"
   std::optional<wgpu::PowerPreference> powerPreference; // GPUPowerPreference
   std::optional<bool> forceFallbackAdapter;             // boolean
 };
@@ -27,6 +32,12 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURequestAdapterOptions>> {
     auto result = std::make_unique<rnwgpu::GPURequestAdapterOptions>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
+      if (value.hasProperty(runtime, "featureLevel")) {
+        auto prop = value.getProperty(runtime, "featureLevel");
+        result->featureLevel =
+            JSIConverter<std::optional<std::string>>::fromJSI(runtime, prop,
+                                                              false);
+      }
       if (value.hasProperty(runtime, "powerPreference")) {
         auto prop = value.getProperty(runtime, "powerPreference");
         result->powerPreference =

@@ -18,31 +18,37 @@
     "android/src/**",
     "cpp/**/*.{h,cpp}",
     "apple/**",
-    "libs/**",
     "*.podspec",
+    "Package.swift",
+    "scripts/apple-binaries-utils.sh",
+    "scripts/prepare-apple-binaries.sh",
+    "scripts/spm-plugin.js",
+    "binaries.json",
+    "react-native.config.js",
     "app.plugin.js",
     "plugin/build/**"
   ],
-  "dawn": "chrome-m152",
-  "dawnCommit": "1e897275172a23f27b0022fa6beae3084ed54a9b",
+  "dawn": "chrome-m158",
+  "androidMinSdkVersion": 26,
   "scripts": {
+    "prepack": "cp ../../README.md README.md",
     "test": "NODE_OPTIONS='--experimental-require-module' jest -i",
     "test:ref": "REFERENCE=true NODE_OPTIONS='--experimental-require-module' jest -i",
     "test:node": "NODE_WEBGPU=true NODE_OPTIONS='--experimental-require-module' jest -i",
     "test:plugin": "jest -c plugin/jest.config.js",
+    "test:cpp": "cmake -S tests/cpp -B node_modules/.cache/cpp-tests && cmake --build node_modules/.cache/cpp-tests --parallel && ctest --test-dir node_modules/.cache/cpp-tests --output-on-failure",
     "lint": "eslint . --ext .ts,.tsx  --max-warnings 0 --cache --fix",
     "tsc": "tsc --noEmit",
     "build": "bob build && yarn build:plugin",
     "build:plugin": "tsc -p plugin/tsconfig.build.json",
     "release": "semantic-release",
-    "build-dawn": "tsx scripts/build/dawn.ts",
-    "clean-dawn": "rimraf ./libs && rimraf ../../externals/dawn/out",
     "clang-format": "yarn clang-format-ios && yarn clang-format-android && yarn clang-format-common",
     "clang-format-ios": "find apple/ -iname \"*.h\" -o -iname \"*.mm\" -o -iname \"*.cpp\" | xargs clang-format -i",
     "clang-format-android": "find android/cpp/ -iname \"*.h\" -o -iname \"*.m\" -o -iname \"*.cpp\" | xargs clang-format -i",
     "clang-format-common": "find cpp/rnwgpu -iname \"*.h\" -o -iname \"*.m\" -o -iname \"*.cpp\" | xargs clang-format -i",
-    "cpplint": "cpplint --linelength=230 --filter=-legal/copyright,-whitespace/indent,-whitespace/comments,-whitespace/ending_newline,-build/include_order,-runtime/references,-readability/todo,-whitespace/blank_line,-whitespace/todo,-runtime/int,-build/c++11,-whitespace/parens --exclude=example --exclude=android/.cxx --exclude=cpp/webgpu --exclude=cpp/dawn --exclude=ios --exclude=android/build --exclude=node_modules --recursive .",
-    "install-dawn": "tsx scripts/install-dawn.ts"
+    "cpplint": "cpplint --linelength=230 --filter=-legal/copyright,-whitespace/indent,-whitespace/comments,-whitespace/ending_newline,-build/include_order,-runtime/references,-readability/todo,-whitespace/blank_line,-whitespace/todo,-runtime/int,-build/c++11,-whitespace/parens --exclude=android/.cxx --exclude=cpp/dawn --exclude=libs --exclude=android/build --exclude=node_modules --recursive .",
+    "check-dawn": "tsx scripts/check-dawn.ts",
+    "copy-dawn-headers": "node scripts/prepare-dawn-headers.mjs"
   },
   "keywords": [
     "react-native",
@@ -57,6 +63,10 @@
   },
   "author": "William Candillon <wcandillon@gmail.com> (https://github.com/wcandillon)",
   "license": "MIT",
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/wcandillon"
+  },
   "bugs": {
     "url": "https://github.com/wcandillon/react-native-webgpu/issues"
   },
@@ -68,6 +78,7 @@
   },
   "devDependencies": {
     "@expo/config-plugins": "^57.0.3",
+    "@react-native/jest-preset": "0.88.1",
     "@semantic-release/commit-analyzer": "^13.0.1",
     "@semantic-release/exec": "^7.0.3",
     "@semantic-release/github": "^12.0.9",
@@ -76,15 +87,13 @@
     "@types/node": "^20.14.7",
     "@types/pixelmatch": "5.2.4",
     "@types/pngjs": "^6.0.5",
-    "@types/react": "^18.2.44",
+    "@types/react": "^19.2.0",
     "@types/seedrandom": "^3.0.8",
     "@types/ws": "^8.5.10",
     "@webgpu/types": "0.1.65",
-    "baseline-browser-mapping": "^2.9.14",
     "clang-format": "^1.8.0",
-    "del-cli": "^5.1.0",
     "eslint": "9.35.0",
-    "eslint-config-react-native-wcandillon": "4.0.1",
+    "eslint-config-react-native-wcandillon": "5.0.1",
     "eslint-plugin-import": "2.32.0",
     "eslint-plugin-jest": "^28.8.2",
     "eslint-plugin-prettier": "^5.2.1",
@@ -93,13 +102,12 @@
     "pngjs": "^7.0.0",
     "prettier": "^3.0.3",
     "puppeteer": "24.43.1",
-    "react": "19.1.0",
-    "react-native": "0.81.4",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
     "react-native-builder-bob": "^0.23.2",
-    "react-native-reanimated": "^4.2.1",
+    "react-native-reanimated": "4.7.1",
     "react-native-web": "^0.21.2",
-    "react-native-worklets": "0.8.3",
-    "rimraf": "^5.0.7",
+    "react-native-worklets": "0.13.1",
     "seedrandom": "^3.0.5",
     "semantic-release": "^25.0.9",
     "semantic-release-yarn": "^3.0.2",
@@ -108,8 +116,7 @@
     "typescript": "^5.2.2",
     "webgpu": "0.4.0",
     "wgpu-matrix": "^3.0.2",
-    "ws": "^8.18.0",
-    "yargs": "^17.7.2"
+    "ws": "^8.18.0"
   },
   "peerDependencies": {
     "react": "*",
@@ -148,8 +155,13 @@
     },
     "ios": {
       "componentProvider": {
-        "WebGPUView": "WebGPUView"
+        "WebGPUView": "WebGPUView",
+        "WebGPUNativeBufferView": "WebGPUNativeBufferView"
       }
     }
+  },
+  "swiftpmConfig": {
+    "name": "ReactNativeWebGPU",
+    "autolinkingPlugin": "./scripts/spm-plugin.js"
   }
 }

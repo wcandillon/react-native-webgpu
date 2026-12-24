@@ -3,7 +3,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
+#include <utility>
 
 #include "JSIConverter.h"
 
@@ -12,18 +14,53 @@ namespace rnwgpu {
 namespace jsi = facebook::jsi;
 
 struct ArrayBuffer : jsi::MutableBuffer {
+  // A view of memory that someone else owns and keeps alive.
   ArrayBuffer(void *data, size_t size, size_t bytesPerElement)
       : _data(data), _size(size), _bytesPerElement(bytesPerElement) {}
 
-  ~ArrayBuffer() override {}
+  // A block of `size` bytes that the buffer owns, and that lives for as long
+  // as the JS ArrayBuffer made from it can be reached. Zeroed on request,
+  // otherwise left for the caller to fill. Null when the memory cannot be had.
+  static std::shared_ptr<ArrayBuffer> allocate(size_t size, bool zeroed) {
+    // Never a null pointer, even for an empty block.
+    const size_t bytes = size > 0 ? size : 1;
+    void *storage = zeroed ? std::calloc(bytes, 1) : std::malloc(bytes);
+    if (storage == nullptr) {
+      return nullptr;
+    }
+    auto buffer = std::make_shared<ArrayBuffer>(storage, size, 1);
+    buffer->_storage = storage;
+    return buffer;
+  }
+
+  // A part of `block`, which it keeps alive.
+  static std::shared_ptr<ArrayBuffer> slice(std::shared_ptr<ArrayBuffer> block,
+                                            size_t offset, size_t size) {
+    auto part = std::make_shared<ArrayBuffer>(block->data() + offset, size, 1);
+    part->_block = std::move(block);
+    return part;
+  }
+
+  ArrayBuffer(const ArrayBuffer &) = delete;
+  ArrayBuffer &operator=(const ArrayBuffer &) = delete;
+
+  ~ArrayBuffer() override { std::free(_storage); }
 
   size_t size() const override { return _size; }
 
   uint8_t *data() override { return static_cast<uint8_t *>(_data); }
 
+  // How much of the memory it describes the buffer owns: all of a block made
+  // with allocate(), none of a view or of a part of a block.
+  size_t ownedSize() const { return _storage != nullptr ? _size : 0; }
+
   void *_data;
   size_t _size;
   size_t _bytesPerElement;
+
+private:
+  void *_storage = nullptr;
+  std::shared_ptr<ArrayBuffer> _block;
 };
 
 static std::shared_ptr<ArrayBuffer>
@@ -110,7 +147,15 @@ template <> struct JSIConverter<std::shared_ptr<ArrayBuffer>> {
 
   static jsi::Value toJSI(jsi::Runtime &runtime,
                           std::shared_ptr<ArrayBuffer> arg) {
-    return jsi::ArrayBuffer(runtime, arg);
+    const size_t owned = arg->ownedSize();
+    jsi::ArrayBuffer result(runtime, std::move(arg));
+    if (owned > 0) {
+      // The engine does not count memory it did not allocate: without this a
+      // loop over large mapped ranges would pile up blocks before any
+      // collection ran.
+      result.setExternalMemoryPressure(runtime, owned);
+    }
+    return result;
   }
 };
 

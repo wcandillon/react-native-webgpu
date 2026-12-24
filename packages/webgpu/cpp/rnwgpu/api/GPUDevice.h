@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -16,10 +18,12 @@
 #include "NativeObject.h"
 
 #include "rnwgpu/async/AsyncTaskHandle.h"
+#include "rnwgpu/async/DeviceTicker.h"
 #include "rnwgpu/async/RuntimeContext.h"
 
 #include "webgpu/webgpu_cpp.h"
 
+#include "GPUAdapterInfo.h"
 #include "GPUBindGroup.h"
 #include "GPUBindGroupDescriptor.h"
 #include "GPUBindGroupLayout.h"
@@ -54,6 +58,7 @@
 #include "GPUTexture.h"
 #include "GPUTextureDescriptor.h"
 #include "GPUUncapturedErrorEvent.h"
+#include "VideoFrameBlit.h"
 
 namespace rnwgpu {
 
@@ -63,20 +68,30 @@ class GPUDevice : public NativeObject<GPUDevice> {
 public:
   static constexpr const char *CLASS_NAME = "GPUDevice";
 
+  // Where the device came from: requestDevice(), or another library through
+  // importDevice(). An imported device's pipeline cache is its owner's.
+  enum class Origin { Requested, Imported };
+
   explicit GPUDevice(wgpu::Device instance,
                      std::shared_ptr<async::RuntimeContext> async,
-                     std::string label)
+                     std::string label, Origin origin)
       : NativeObject(CLASS_NAME), _instance(instance), _async(async),
-        _label(label) {}
+        _ticker(std::make_shared<async::DeviceTicker>(
+            instance, async, origin == Origin::Requested)),
+        _label(label), _origin(origin) {}
 
   ~GPUDevice() override {
     // Unregister from the static registry
     unregisterDevice(_instance.Get());
   }
 
-  // Static registry for looking up GPUDevice from wgpu::Device in callbacks
-  static void registerDevice(WGPUDevice handle,
-                             std::weak_ptr<GPUDevice> device) {
+  // Static registry for looking up GPUDevice from wgpu::Device in callbacks.
+  // Holds the wrapper by plain pointer: it unregisters itself in its
+  // destructor, under the registry's mutex, before any of its members go, so
+  // an entry's wrapper is alive for as long as the mutex is held, and its
+  // weak_from_this() tells whether it may still be shared (expired once it is
+  // being destroyed).
+  static void registerDevice(WGPUDevice handle, GPUDevice *device) {
     std::lock_guard<std::mutex> lock(getRegistryMutex());
     getRegistry()[handle] = device;
   }
@@ -90,22 +105,50 @@ public:
     std::lock_guard<std::mutex> lock(getRegistryMutex());
     auto it = getRegistry().find(handle);
     if (it != getRegistry().end()) {
-      return it->second.lock();
+      return it->second->weak_from_this().lock();
     }
     return nullptr;
   }
 
 private:
-  static std::unordered_map<WGPUDevice, std::weak_ptr<GPUDevice>> &
-  getRegistry() {
-    static std::unordered_map<WGPUDevice, std::weak_ptr<GPUDevice>> registry;
-    return registry;
+  static std::unordered_map<WGPUDevice, GPUDevice *> &getRegistry() {
+    // Never destroyed: the purge thread (see GpuPurge) may still read it while
+    // the process exits.
+    static auto *registry = new std::unordered_map<WGPUDevice, GPUDevice *>();
+    return *registry;
   }
 
   static std::mutex &getRegistryMutex() {
-    static std::mutex mutex;
-    return mutex;
+    static auto *mutex = new std::mutex();
+    return *mutex;
   }
+
+  // What a pass over the live devices (flushPipelineCaches,
+  // reduceMemoryUsage) takes from each wrapper, copied out under the
+  // registry's mutex rather than the wrapper itself: a strong reference to the
+  // wrapper released on the calling thread (the platform's UI thread, the
+  // purge thread) could be its last, and a wrapper, with its JSI members, must
+  // only go on its runtime's thread.
+  struct LiveDevice {
+    wgpu::Device device;
+    std::shared_ptr<std::atomic<bool>> pipelineCacheOutgrown;
+    std::shared_ptr<async::RuntimeContext> async;
+    std::weak_ptr<GPUDevice> wrapper;
+
+    // Whether Dawn locks the device around each call, so that any thread may
+    // use it (ImplicitDeviceSynchronization, the default). Only the thread of
+    // its runtime may otherwise.
+    bool synchronizesItself() const {
+      return device.HasFeature(
+          wgpu::FeatureName::ImplicitDeviceSynchronization);
+    }
+  };
+
+  // The devices made here that are still in use: not a wrapper on its way out
+  // (its last reference gone, its destructor about to unregister it), nor an
+  // imported device, which is its owner's to look after. Collected anew by
+  // each pass, so that no pass keeps a device alive for the next. Any thread.
+  static std::vector<LiveDevice> liveDevices();
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -152,15 +195,41 @@ public:
 
   std::unordered_set<std::string> getFeatures();
   std::shared_ptr<GPUSupportedLimits> getLimits();
+  std::shared_ptr<GPUAdapterInfo> getAdapterInfo();
   std::shared_ptr<GPUQueue> getQueue();
   jsi::Value getLost(jsi::Runtime &runtime, const jsi::Object &wrapper);
   void notifyDeviceLost(wgpu::DeviceLostReason reason, std::string message);
   void notifyUncapturedError(wgpu::ErrorType type, std::string message);
   void forceLossForTesting();
 
-  // EventTarget methods
-  void addEventListener(std::string type, jsi::Function callback);
-  void removeEventListener(std::string type, jsi::Function callback);
+  // EventTarget methods. `runtime` is the calling runtime, which `callback`
+  // is a function of. Events are only delivered on the runtime the device was
+  // created on, so on any other runtime addEventListener keeps nothing
+  // and warns (once per device), and removeEventListener does nothing. As on an
+  // EventTarget, a callback that already listens for `type` is not added twice,
+  // and removing one that does not listen does nothing.
+  void addEventListener(jsi::Runtime &runtime, std::string type,
+                        jsi::Function callback);
+  void removeEventListener(jsi::Runtime &runtime, const std::string &type,
+                           const jsi::Function &callback);
+
+  // What the device holds in memory, in bytes, for getGpuMemory() (see
+  // src/getGpuMemory.ts). The textures and the buffers are Dawn's estimate,
+  // from the size and the format of each one alive on the device, MSAA and
+  // depth-stencil textures being counted among the textures too. `allocated`
+  // is what Dawn's own allocator took from the driver and `used` what
+  // resources use of it: Vulkan only, zeros on Metal, where Dawn has no
+  // allocator of its own. Dawn walks every texture and buffer of the device
+  // for it, with the device locked. Any thread that may use the device.
+  struct MemoryUsage {
+    uint64_t textures = 0;
+    uint64_t buffers = 0;
+    uint64_t msaaTextures = 0;
+    uint64_t depthStencilTextures = 0;
+    uint64_t allocated = 0;
+    uint64_t used = 0;
+  };
+  MemoryUsage getMemoryUsage();
 
   std::string getLabel() { return _label; }
   void setLabel(const std::string &label) {
@@ -210,6 +279,8 @@ public:
                              &GPUDevice::popErrorScope);
     installGetter(runtime, prototype, "features", &GPUDevice::getFeatures);
     installGetter(runtime, prototype, "limits", &GPUDevice::getLimits);
+    installGetter(runtime, prototype, "adapterInfo",
+                  &GPUDevice::getAdapterInfo);
     installGetter(runtime, prototype, "queue", &GPUDevice::getQueue);
     // `lost` is installed manually: the getter needs the wrapper object
     // itself, because the promise (and its resolve function) are cached as
@@ -250,7 +321,7 @@ public:
             return jsi::Value::undefined();
           }
           auto native = GPUDevice::fromValue(rt, thisVal);
-          native->addEventListener(args[0].getString(rt).utf8(rt),
+          native->addEventListener(rt, args[0].getString(rt).utf8(rt),
                                    args[1].getObject(rt).getFunction(rt));
           return jsi::Value::undefined();
         });
@@ -265,7 +336,7 @@ public:
             return jsi::Value::undefined();
           }
           auto native = GPUDevice::fromValue(rt, thisVal);
-          native->removeEventListener(args[0].getString(rt).utf8(rt),
+          native->removeEventListener(rt, args[0].getString(rt).utf8(rt),
                                       args[1].getObject(rt).getFunction(rt));
           return jsi::Value::undefined();
         });
@@ -275,16 +346,93 @@ public:
 
   inline const wgpu::Device get() { return _instance; }
 
+  // Has Dawn write what its monolithic Vulkan pipeline cache holds to the blob
+  // cache (see DawnBlobCache). Dawn keeps that cache in memory and writes it
+  // only when the embedder says the device is idle (the
+  // vulkan_monolithic_pipeline_cache toggle says so), so without this a
+  // relaunch would start with an empty one. Cheap when no pipeline was
+  // compiled since the last call: Dawn keeps a flag, and skips a cache whose
+  // size has not changed. Nothing to do on other backends, nor on an imported
+  // device, whose owner keeps its cache, nor once the blob cache has refused
+  // the pipeline cache's data as too large (see DawnBlobCache::setDirectory):
+  // serializing it again would be for nothing. Runs on the calling thread,
+  // which must be one that may use the device: the thread of its runtime, or
+  // any thread when the device synchronizes itself
+  // (ImplicitDeviceSynchronization). destroy() calls it, and so do
+  // flushPipelineCacheIfDue() and flushPipelineCaches().
+  void flushPipelineCache();
+
+  // flushPipelineCache(), at most once every ten seconds. GPUQueue::submit
+  // calls it, so that a session that ends without destroy() or a pause (a
+  // crash, the system killing the app in the foreground) loses at most those
+  // seconds of pipeline building. Serializing the pipeline cache would hold up
+  // the frame being submitted (Dawn copies the whole of it out of the driver,
+  // hashes it and copies it again), so a device that synchronizes itself (the
+  // default) is flushed on the blob cache's thread instead; a device only its
+  // runtime's thread may use is flushed here. Any thread that may use the
+  // device.
+  void flushPipelineCacheIfDue();
+
+  // Flushes every live device: here when the device synchronizes itself (the
+  // default), else on the thread of its runtime, which a runtime that polls
+  // its mailbox (a worklet runtime's) reaches with its next operation. Any
+  // thread: the platform modules call it when the app goes to the background,
+  // the last moment to write before the process may be killed.
+  static void flushPipelineCaches();
+
+  // One pass of Dawn's ReduceMemoryUsage() over the live devices that
+  // synchronize themselves (the default), on the calling thread: Dawn gives
+  // the GPU memory it keeps for reuse (the memory of destroyed textures and
+  // buffers, staging memory) back to the system. Nothing alive is affected.
+  // Returns whether Dawn still has deletions waiting for submitted work to
+  // complete, in which case another pass shortly frees more. An imported
+  // device is its owner's to purge. Any thread; GpuPurge decides when, and
+  // how many times.
+  static bool reduceMemoryUsage();
+
+  // The same pass for the live devices only the thread of their runtime may
+  // use: a job on that thread for each, which a runtime that polls its
+  // mailbox reaches with its next operation. Returns whether any was asked;
+  // what Dawn answers there is not waited for. Any thread.
+  static bool reduceMemoryUsageOnRuntimeThreads();
+
 private:
   friend class GPUAdapter;
 
   // Runs the uncapturederror listeners on the creation runtime's JS thread.
-  // Invoked from notifyUncapturedError via the main CallInvoker.
-  void deliverUncapturedError(wgpu::ErrorType type, std::string message);
+  // Invoked from notifyUncapturedError through the runtime's context.
+  void deliverUncapturedError(jsi::Runtime &runtime, wgpu::ErrorType type,
+                              const std::string &message);
 
   wgpu::Device _instance;
   std::shared_ptr<async::RuntimeContext> _async;
+  // Has the device asked about its work in flight, shared with its queue and
+  // its buffers.
+  std::shared_ptr<async::DeviceTicker> _ticker;
   std::string _label;
+  const Origin _origin;
+  // device.queue is [SameObject]: made on the first read, then returned on
+  // every read after it. Not made in the constructor, where weak_from_this()
+  // is still empty and the queue could never reach the device to flush its
+  // pipeline cache on submit. The once_flag makes the first read safe from
+  // any runtime's thread.
+  std::once_flag _queueOnce;
+  std::shared_ptr<GPUQueue> _queue;
+  // Set once the blob cache refused the pipeline cache's data as too large
+  // (see flushPipelineCache). Shared with the flushes on the cache's thread,
+  // which hold the device by its Dawn handle and may outlive this wrapper.
+  std::shared_ptr<std::atomic<bool>> _pipelineCacheOutgrown =
+      std::make_shared<std::atomic<bool>>(false);
+  // When flushPipelineCacheIfDue() last flushed, in steady_clock ticks. A
+  // flush is claimed by swapping in the time, so that threads submitting at
+  // once flush once.
+  std::atomic<std::chrono::steady_clock::rep> _lastPipelineCacheFlush{
+      std::chrono::steady_clock::now().time_since_epoch().count()};
+  // Renders native video frames into textures for
+  // GPUQueue.copyExternalImageToTexture; shared by every GPUQueue wrapper of
+  // this device so the pipelines are created once.
+  std::shared_ptr<VideoFrameBlit> _videoFrameBlit =
+      std::make_shared<VideoFrameBlit>();
   // Guards the device-lost state below. getLost() runs on a JS thread, but
   // Dawn's AllowSpontaneous device-lost callback (and device destruction) can
   // fire notifyDeviceLost() from other threads, so the mutex keeps these
@@ -299,17 +447,21 @@ private:
   // resolve function lives as a hidden property on the promise object itself,
   // so if the promise is still alive when the device is lost we can settle
   // it; if it was collected, nobody could have observed the resolution.
-  // Entries are only added for the device's own runtime when a CallInvoker is
-  // available (main JS runtime), matching the best-effort contract for
-  // spontaneous events.
+  // Each entry is settled on the thread of the runtime that read `lost`,
+  // through that runtime's context; a runtime gone since is skipped.
   struct PendingLostPromise {
-    jsi::Runtime *runtime;
     jsi::WeakObject promise;
+    std::weak_ptr<async::RuntimeContext> context;
   };
   std::vector<PendingLostPromise> _lostPromises;
 
-  // Event listeners storage - keyed by event type
-  // Each entry contains a vector of shared_ptr to functions
+  // The listeners of each event type, in the order they were added, all
+  // functions of the creation runtime (see addEventListener). The mutex
+  // guards the map, which a listener may change while it is being called.
+  std::mutex _listenersMutex;
+  // Whether addEventListener already warned about a call from another
+  // runtime.
+  std::atomic<bool> _warnedForeignListener{false};
   std::unordered_map<std::string, std::vector<std::shared_ptr<jsi::Function>>>
       _eventListeners;
 };

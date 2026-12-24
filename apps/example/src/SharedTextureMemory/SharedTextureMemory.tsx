@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { PixelRatio, Platform, StyleSheet, Text, View } from "react-native";
 import {
   Canvas,
+  createTestVideoFrame,
+  createTestVideoPlayer,
   useCanvasRef,
   useDevice,
   type GPUSharedTextureMemory,
   type NativeCanvas,
-  type NativeVideoFrame,
+  type NativeBuffer,
 } from "react-native-webgpu";
 
 const SHADER = /* wgsl */ `
@@ -53,40 +55,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 }
 `;
 
-// This screen keeps the explicit feature request for documentation. As of the
-// default-on change, "rnwebgpu/native-texture" is enabled automatically by
-// requestDevice / useDevice whenever the adapter supports it (like
-// importExternalTexture on the web), so passing it in requiredFeatures is
-// optional. We still list it here to show how to gate on the capability.
-const REQUIRED_FEATURES = ["rnwebgpu/native-texture" as GPUFeatureName];
+// Nothing has to be requested for importSharedTextureMemory: like
+// importExternalTexture on the web, useDevice / requestDevice enable the Dawn
+// features behind native frame import whenever the adapter supports them. On
+// the rare hardware that cannot import native surfaces the import throws, and
+// the error names what is missing.
 
 export const SharedTextureMemory = () => {
   const ref = useCanvasRef();
   const [error, setError] = useState<string | null>(null);
   const rafRef = useRef<number | null>(null);
 
-  const { device, adapter } = useDevice(undefined, {
-    requiredFeatures: REQUIRED_FEATURES,
-  });
+  const { device } = useDevice();
 
   useEffect(() => {
     if (!device) {
       return;
     }
-    const missing = REQUIRED_FEATURES.filter((f) => !device.features.has(f));
-    if (missing.length > 0) {
-      setError(
-        `Device is missing required features [${missing.join(", ")}]. Adapter supports: ${
-          adapter
-            ? [...adapter.features]
-                .filter((f) => f.toString().startsWith("shared-"))
-                .join(", ") || "none"
-            : "n/a"
-        }`,
-      );
-      return;
-    }
-
     const context = ref.current?.getContext("webgpu");
     if (!context) {
       return;
@@ -108,24 +93,24 @@ export const SharedTextureMemory = () => {
     // from copyLatestFrame() as "keep showing the previous frame", which means
     // a one-shot source renders correctly without any other change.
     interface FrameSource {
-      copyLatestFrame(): NativeVideoFrame | null;
+      copyLatestFrame(): NativeBuffer | null;
       release(): void;
     }
     let source: FrameSource;
     if (Platform.OS === "ios") {
       const VIDEO_URL =
         "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4";
-      const player = RNWebGPU.createVideoPlayer(VIDEO_URL);
+      const player = createTestVideoPlayer(VIDEO_URL);
       player.play();
       source = {
         copyLatestFrame: () => player.copyLatestFrame(),
         release: () => player.release(),
       };
     } else {
-      let pending: NativeVideoFrame | null = RNWebGPU.createTestVideoFrame(
-        1024,
-        1024,
-      );
+      // Android decodes videos into YUV frames, which only
+      // importExternalTexture samples (see the ImportExternalTexture demo);
+      // this BGRA path shows a synthetic frame instead.
+      let pending: NativeBuffer | null = createTestVideoFrame(1024, 1024);
       source = {
         copyLatestFrame: () => {
           const f = pending;
@@ -173,7 +158,7 @@ export const SharedTextureMemory = () => {
     // demo we rely on AVPlayer recycling its IOSurface pool, which is safe as
     // long as we end-access before letting the player reclaim the buffer.
     type Bound = {
-      frame: NativeVideoFrame;
+      frame: NativeBuffer;
       memory: GPUSharedTextureMemory;
       texture: GPUTexture;
       bindGroup: GPUBindGroup;
@@ -195,7 +180,7 @@ export const SharedTextureMemory = () => {
       }
     };
 
-    const bindFrame = (frame: NativeVideoFrame): Bound | null => {
+    const bindFrame = (frame: NativeBuffer): Bound | null => {
       try {
         const memory = device.importSharedTextureMemory({
           handle: frame.handle,
@@ -219,7 +204,9 @@ export const SharedTextureMemory = () => {
         });
         return { frame, memory, texture, bindGroup, uniformBuffer };
       } catch (e) {
-        console.warn("[SharedTextureMemory] bindFrame failed:", e);
+        // Rare: a driver or an emulator that cannot import native surfaces.
+        // The error names what is missing; show it, the loop stops below.
+        setError(e instanceof Error ? e.message : String(e));
         frame.release();
         return null;
       }
@@ -242,12 +229,13 @@ export const SharedTextureMemory = () => {
       const newFrame = source.copyLatestFrame();
       if (newFrame) {
         const next = bindFrame(newFrame);
-        if (next) {
-          if (current) {
-            releaseBound(current);
-          }
-          current = next;
+        if (!next) {
+          return;
         }
+        if (current) {
+          releaseBound(current);
+        }
+        current = next;
       }
 
       const encoder = device.createCommandEncoder();
@@ -283,7 +271,7 @@ export const SharedTextureMemory = () => {
       }
       source.release();
     };
-  }, [device, adapter, ref]);
+  }, [device, ref]);
 
   if (error) {
     return (

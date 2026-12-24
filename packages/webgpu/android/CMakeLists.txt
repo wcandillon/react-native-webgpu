@@ -7,8 +7,6 @@ set (CMAKE_CXX_STANDARD_REQUIRED True)
 
 set (PACKAGE_NAME "react-native-webgpu")
 
-#link_directories(../libs/android/${ANDROID_ABI}/)
-
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_definitions(-DDEBUG=1)
 endif()
@@ -19,7 +17,16 @@ else()
     add_definitions(-DRNF_ENABLE_LOGS=0)
 endif()
 
-set (WEBGPU_LIBS_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../libs/android/${ANDROID_ABI}")
+# Dawn is in DAWN_DIR, passed by build.gradle: the directory its
+# prepareDawnBinaries task extracts the released archives into, with the shared
+# library per ABI and the headers under include/. It is not required to be
+# there yet: Android Studio configures this project when it syncs, before any
+# task has run. Gradle is what guarantees the files, and verifies them, before
+# the library is built.
+if(NOT DAWN_DIR)
+    message(FATAL_ERROR "react-native-webgpu: DAWN_DIR is not set (the directory holding the Dawn binaries)")
+endif()
+set (WEBGPU_LIBS_PATH "${DAWN_DIR}/${ANDROID_ABI}")
 
 find_package(ReactAndroid REQUIRED CONFIG)
 find_package(fbjni REQUIRED CONFIG)
@@ -40,6 +47,7 @@ add_library(${PACKAGE_NAME} SHARED
     ../cpp/rnwgpu/api/GPUSharedFence.cpp
     ../cpp/rnwgpu/api/GPUSharedTextureMemory.cpp
     ../cpp/rnwgpu/api/GPUExternalTexture.cpp
+    ../cpp/rnwgpu/api/NativeFrameImport.cpp
     ../cpp/rnwgpu/api/GPURenderBundleEncoder.cpp
     ../cpp/rnwgpu/api/GPURenderPassEncoder.cpp
     ../cpp/rnwgpu/api/GPURenderPipeline.cpp
@@ -47,10 +55,17 @@ add_library(${PACKAGE_NAME} SHARED
     ../cpp/rnwgpu/api/GPUComputePassEncoder.cpp
     ../cpp/rnwgpu/api/GPUComputePipeline.cpp
     ../cpp/rnwgpu/api/GPUCanvasContext.cpp
+    ../cpp/rnwgpu/DawnBlobCache.cpp
+    ../cpp/rnwgpu/DawnEventPump.cpp
+    ../cpp/rnwgpu/GpuPurge.cpp
+    ../cpp/rnwgpu/NativeBufferViewRegistry.cpp
+    ../cpp/rnwgpu/AnimationFrames.cpp
     ../cpp/rnwgpu/RNWebGPUManager.cpp
+    ../cpp/rnwgpu/WebGPURuntime.cpp
     ../cpp/jsi/Promise.cpp
     ../cpp/jsi/JSICache.cpp
     ../cpp/rnwgpu/async/RuntimeContext.cpp
+    ../cpp/rnwgpu/async/DeviceTicker.cpp
     ../cpp/rnwgpu/async/AsyncTaskHandle.cpp
 )
 
@@ -72,8 +87,8 @@ target_include_directories(
         ../cpp/rnwgpu/api
         ../cpp/rnwgpu/api/descriptors
         ../cpp/jsi
-        ../cpp/webgpu
         ../cpp/platform
+        "${DAWN_DIR}/include"
 
         ${libfbjni_include_DIRS}
 )
@@ -89,6 +104,8 @@ if(ReactAndroid_VERSION_MINOR GREATER_EQUAL 76)
             log
             jnigraphics
             android
+            # sync_merge, for the one fence endAccess() returns
+            sync
             fbjni::fbjni
             ReactAndroid::jsi
             ReactAndroid::reactnative
@@ -101,6 +118,7 @@ else()
         log
         jnigraphics
         android
+        sync
         fbjni::fbjni
         ReactAndroid::jsi
         ReactAndroid::reactnativejni

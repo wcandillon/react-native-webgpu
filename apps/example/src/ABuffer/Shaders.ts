@@ -190,16 +190,21 @@ fn main_fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   // The maximum layers we can process for any pixel
   const maxLayers = 12u;
 
-  var layers: array<LinkedListElement, maxLayers>;
+  // Sorting an array of LinkedListElement structs crashes the Adreno 830
+  // shader compiler (driver 512.800.64). Only depth and color need sorting.
+  var depths: array<f32, maxLayers>;
+  var colors: array<vec4f, maxLayers>;
 
   var numLayers = 0u;
   var elementIndex = heads.data[headsIndex];
 
-  // copy the list elements into an array up to the maximum amount of layers
+  // Collect up to maxLayers fragments for this pixel.
   while elementIndex != 0xFFFFFFFFu && numLayers < maxLayers {
-    layers[numLayers] = linkedList.data[elementIndex];
+    let element = linkedList.data[elementIndex];
+    depths[numLayers] = element.depth;
+    colors[numLayers] = element.color;
     numLayers++;
-    elementIndex = linkedList.data[elementIndex].next;
+    elementIndex = element.next;
   }
 
   if numLayers == 0u {
@@ -208,23 +213,26 @@ fn main_fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   
   // sort the fragments by depth
   for (var i = 1u; i < numLayers; i++) {
-    let toInsert = layers[i];
+    let depth = depths[i];
+    let color = colors[i];
     var j = i;
 
-    while j > 0u && toInsert.depth > layers[j - 1u].depth {
-      layers[j] = layers[j - 1u];
+    while j > 0u && depth > depths[j - 1u] {
+      depths[j] = depths[j - 1u];
+      colors[j] = colors[j - 1u];
       j--;
     }
 
-    layers[j] = toInsert;
+    depths[j] = depth;
+    colors[j] = color;
   }
 
   // pre-multiply alpha for the first layer
-  var color = vec4(layers[0].color.a * layers[0].color.rgb, layers[0].color.a);
+  var color = vec4(colors[0].a * colors[0].rgb, colors[0].a);
 
   // blend the remaining layers
   for (var i = 1u; i < numLayers; i++) {
-    let mixed = mix(color.rgb, layers[i].color.rgb, layers[i].color.aaa);
+    let mixed = mix(color.rgb, colors[i].rgb, colors[i].aaa);
     color = vec4(mixed, color.a);
   }
 

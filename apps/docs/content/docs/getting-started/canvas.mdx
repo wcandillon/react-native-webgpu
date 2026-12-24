@@ -7,8 +7,7 @@ The [`Canvas`](/api/canvas) component is where you can access a WebGPU context a
 The API is symmetric with its Web counterpart, with a few differences.
 For instance on React Native you must call `context.present()` after every `device.queue.submit()` to present the frame to the screen.
 
-On iOS, Canvas uses a `CAMetalLayer`, and on Android it uses a `SurfaceView`, or a `TextureView` if you need transparency.
-Both are backed by a native Metal or Vulkan swapchain.
+On Android, the canvas is backed by a regular view by default. The [Android rendering options](/api/canvas#android-rendering-options) explain the trade-offs and how to pick a faster one.
 
 | Web concept | React Native WebGPU |
 | ----------- | --------------------- |
@@ -16,34 +15,122 @@ Both are backed by a native Metal or Vulkan swapchain.
 | `canvas.getContext("webgpu")` | `ref.current.getContext("webgpu")` |
 | Browser presents frames | You call `context.present()` after submit |
 
-## Basic usage
+## Your first triangle
 
-Mount a `Canvas`, keep a ref, and read the WebGPU context once the view is laid out:
+Mount a `Canvas`, keep a ref, and draw once the device is ready and the view is laid out:
 
 ```tsx twoslash
 import { useEffect, useRef } from "react";
-import { StyleSheet, View } from "react-native";
-import { Canvas, type CanvasRef } from "react-native-webgpu";
+import { PixelRatio, StyleSheet, View } from "react-native";
+import {
+  Canvas,
+  cancelAnimationFrame,
+  requestAnimationFrame,
+  useDevice,
+  type CanvasRef,
+} from "react-native-webgpu";
 
-export function Scene() {
+const triangleVertWGSL = `
+@vertex fn main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  var pos = array<vec2f, 3>(vec2(0, 0.5), vec2(-0.5, -0.5), vec2(0.5, -0.5));
+  return vec4f(pos[i], 0.0, 1.0);
+}`;
+
+const redFragWGSL = `@fragment fn main() -> @location(0) vec4f {
+  return vec4(1.0, 0.0, 0.0, 1.0);
+}`;
+
+export function TriangleScene() {
   const ref = useRef<CanvasRef>(null);
+  const { device } = useDevice();
 
   useEffect(() => {
-    const context = ref.current?.getContext("webgpu");
-    if (!context) return;
+    if (!device) return;
 
-    // request device, configure context, start render loop…
-  }, []);
+    let cancelled = false;
+    let animationFrameId = 0;
+
+    const start = () => {
+      const context = ref.current?.getContext("webgpu");
+      if (!context || cancelled) {
+        animationFrameId = requestAnimationFrame(start);
+        return;
+      }
+
+      const canvas = context.canvas as HTMLCanvasElement;
+      if (canvas.clientWidth === 0 || canvas.clientHeight === 0) {
+        animationFrameId = requestAnimationFrame(start);
+        return;
+      }
+
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      canvas.width = canvas.clientWidth * PixelRatio.get();
+      canvas.height = canvas.clientHeight * PixelRatio.get();
+      context.configure({ device, format, alphaMode: "premultiplied" });
+
+      const pipeline = device.createRenderPipeline({
+        layout: "auto",
+        vertex: {
+          module: device.createShaderModule({ code: triangleVertWGSL }),
+          entryPoint: "main",
+        },
+        fragment: {
+          module: device.createShaderModule({ code: redFragWGSL }),
+          entryPoint: "main",
+          targets: [{ format }],
+        },
+        primitive: { topology: "triangle-list" },
+      });
+
+      const render = () => {
+        if (cancelled) return;
+
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{
+            view: context.getCurrentTexture().createView(),
+            clearValue: [0, 0, 0, 0],
+            loadOp: "clear",
+            storeOp: "store",
+          }],
+        });
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+        pass.end();
+
+        device.queue.submit([encoder.finish()]);
+        context.present();
+        animationFrameId = requestAnimationFrame(render);
+      };
+
+      animationFrameId = requestAnimationFrame(render);
+    };
+
+    animationFrameId = requestAnimationFrame(start);
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(animationFrameId);
+    };
+  }, [device]);
 
   return (
     <View style={{ flex: 1 }}>
+      <View style={{ flex: 1, backgroundColor: "#3498db" }} />
       <Canvas ref={ref} style={StyleSheet.absoluteFill} />
     </View>
   );
 }
 ```
 
-`getContext("webgpu")` is **synchronous**, like on the web. If the ref is not ready yet (zero layout size), retry on the next frame with `requestAnimationFrame`.
+The steps, in order:
+
+1. Mount `<Canvas ref={ref} />`, and wait for its layout (a non-zero `clientWidth` and `clientHeight`).
+2. Request a device, here with [`useDevice`](/docs/getting-started/react-api#usedevice).
+3. Get the context with `ref.current.getContext("webgpu")`, size its drawing buffer, and `configure()` it.
+4. For each frame: encode the passes, `device.queue.submit()`, then **`context.present()`**.
+
+`getContext("webgpu")` is **synchronous**, like on the web. If the canvas is not laid out yet (no context, or a zero `clientWidth`), retry on the next frame, as the example does.
 
 ## Frame presentations
 
@@ -61,6 +148,10 @@ context.present(); // React Native only
 
 `present()` is a React Native only method (it is not part of the Web WebGPU spec). It runs **synchronously** on the calling thread, so the frame is presented from whichever thread did the rendering. This works the same on every runtime: the main JS runtime, the UI thread, and dedicated worklet runtimes. Always call it after `submit()`, never before.
 
+Your loop sets the frame rate.
+React Native's global `requestAnimationFrame` drops frames on a high refresh rate display: it runs at 60 Hz on iOS, falls to 60 fps on Android once a frame takes more than about 6 ms of JavaScript, and polls every 16 ms on a worklet runtime of your own. Use the [`requestAnimationFrame`](/api/request-animation-frame) of `react-native-webgpu` instead: it follows the display on every runtime, up to 120 Hz.
+An app created from an Expo or React Native template before React Native 0.82 may still carry iOS's 60 Hz cap for iPhone: [Reanimated's performance guide](https://docs.swmansion.com/react-native-reanimated/docs/guides/performance/#-enable-120-fps) covers the `Info.plist` opt-in.
+
 ### Present mode
 
 Native canvases can opt into one of Dawn's surface presentation modes through the non-standard `presentMode` configuration field. The default is `"fifo"`, matching the browser canvas behavior.
@@ -77,7 +168,18 @@ context.configure({
 });
 ```
 
-The available modes are `"fifo"`, `"fifo-relaxed"`, `"immediate"`, and `"mailbox"`. Platform support varies; Dawn reports a validation error if the selected surface does not support the requested mode.
+Support depends on the platform:
+
+| Mode | Android (Vulkan) | iOS (Metal) |
+| --- | --- | --- |
+| `"fifo"` | Always supported. Frames wait for the display and are shown in order. | Same. |
+| `"mailbox"` | Depends on the device. Waits for the display, and a newer frame replaces the one still waiting. | Accepted, with no effect: same as `"fifo"`. |
+| `"immediate"` | Depends on the device. Does not wait for the display, so frames can tear. | Accepted, with no effect: same as `"fifo"`. |
+| `"fifo-relaxed"` | Depends on the device. Like `"fifo"`, but a late frame is shown at once and can tear. | Not supported. |
+
+When the surface does not support the requested mode, the canvas uses `"fifo"` and logs a warning. The warning can come after `configure()` returns, at the first frame, because the native surface attaches asynchronously. An unknown value makes `configure()` throw. The field is ignored on the web.
+
+The Present Modes screen of the example app compares `"fifo"` and `"mailbox"`. It is listed on Android only, because the two look the same on iOS.
 
 ## Pixel density
 
@@ -102,21 +204,60 @@ Because `clientWidth` / `clientHeight` track layout, recompute the buffer size w
 
 ## Transparency
 
-To render the canvas over the React Native views beneath it, you control transparency from two places, and you normally set both:
+To render the canvas over the React Native views beneath it, configure the context with `alphaMode: "premultiplied"` and clear with a color whose alpha is `0`, so that WebGPU produces a transparent frame:
 
-- **`opaque={false}`** on `<Canvas>` makes the underlying native surface translucent so the views behind it show through.
-- **`alphaMode: "premultiplied"`** on `context.configure`, together with a clear color whose alpha is `0`, makes WebGPU produce a transparent frame.
+```tsx twoslash
+declare const device: GPUDevice;
+declare const context: GPUCanvasContext;
+declare const encoder: GPUCommandEncoder;
+const format = navigator.gpu.getPreferredCanvasFormat();
+// ---cut---
+context.configure({ device, format, alphaMode: "premultiplied" });
 
-```tsx
-<Canvas ref={ref} style={StyleSheet.absoluteFill} opaque={false} />
+const pass = encoder.beginRenderPass({
+  colorAttachments: [
+    {
+      view: context.getCurrentTexture().createView(),
+      clearValue: [0, 0, 0, 0], // transparent
+      loadOp: "clear",
+      storeOp: "store",
+    },
+  ],
+});
 ```
 
 <Callout type="info" title="Platform note">
-On Android the `alphaMode` passed to `configure()` is ignored, so `opaque={false}` is what actually gives you a transparent canvas there. On iOS `alphaMode` alone controls it and `opaque` is ignored. Setting `opaque={false}` together with `alphaMode: "premultiplied"` and an alpha-`0` clear color gives you the same result on both platforms. See the [Android rendering options](/api/canvas#android-rendering-options) to pick the backing view explicitly.
+On iOS `alphaMode` alone controls it. On Android the `alphaMode` passed to `configure()` is ignored: the backing view decides, and the default `TextureView` composites with alpha unless `android={{ opaque: true }}` asks it not to, while a `SurfaceView` is opaque unless asked otherwise. See the [Android rendering options](/api/canvas#android-rendering-options).
 </Callout>
+
+## Color space
+
+By default the canvas's values are sRGB. Pass `colorSpace: "display-p3"` to `configure()` to write Display P3 values instead, as you would in a browser; both use the sRGB transfer function. On iOS and macOS, also pass it to the `Canvas`: the color space is set when the canvas mounts, so colors outside sRGB show on a wide-gamut display and match other Display P3 content, such as a Skia canvas. Android ignores it for now.
+
+```tsx
+<Canvas ref={ref} colorSpace="display-p3" style={{ flex: 1 }} />;
+
+context.configure({ device, format, colorSpace: "display-p3" });
+```
+
+The `Canvas` props are read once, when it mounts: a change on a mounted canvas is ignored, with a warning in development. To change them, remount the canvas with a new `key`. If `configure()` asks for something else than the canvas was mounted with, a warning says so in development.
+
+## HDR
+
+On an `rgba16float` canvas, values above 1.0 are clamped to the display's SDR range by default. Pass `toneMapping: { mode: "extended" }` to `configure()` to let them use the display's extended range (HDR) instead, as in a browser. On iOS 16 and later and on macOS, also pass it to the `Canvas`, which reads it when it mounts, like `colorSpace`. The mode has no effect on an 8-bit canvas, and tvOS and Android ignore it for now.
+
+```tsx
+<Canvas ref={ref} toneMapping={{ mode: "extended" }} style={{ flex: 1 }} />;
+
+context.configure({
+  device,
+  format: "rgba16float",
+  toneMapping: { mode: "extended" },
+});
+```
 
 ## See also
 
-- [Canvas](/api/canvas) - the component and ref reference
-- [Native APIs](/docs/getting-started/native-api) - the React Native specific differences
-- [React APIs](/docs/getting-started/react-api) - hooks and the device provider
+- [Canvas](/api/canvas): the component and its props
+- [Platform Guide](/docs/getting-started/native-api): where React Native differs from the web
+- [React APIs](/docs/getting-started/react-api): hooks and the device provider

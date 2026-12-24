@@ -14,7 +14,9 @@
 #include <typeindex>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
+#include "EnforceRange.h"
 #include "JSICache.h"
 #include "WGPULogger.h"
 
@@ -34,44 +36,67 @@ namespace jsi = facebook::jsi;
 template <typename Derived> class NativeObject;
 
 /**
- * Registry for NativeObject prototype installers.
- * This allows BoxedWebGPUObject::unbox() to install prototypes on any runtime
- * by looking up the brand name and calling the appropriate installer.
+ * Non-template base of every NativeObject. It is what lets code that does not
+ * know the concrete class (the worklet serializer helper below) tell a WebGPU
+ * object from any other object carrying jsi::NativeState, and read its brand.
+ */
+class NativeObjectBase : public jsi::NativeState {
+public:
+  /** The class brand (Derived::CLASS_NAME), e.g. "GPUBuffer". */
+  const char *getClassName() const { return _name; }
+
+protected:
+  explicit NativeObjectBase(const char *name) : _name(name) {}
+
+  const char *_name;
+};
+
+/**
+ * Registry mapping a NativeObject class brand (CLASS_NAME) to a reconstructor
+ * that rebuilds a fully functional JS object (prototype + native state) on
+ * any runtime. This is what lets BoxedWebGPUObject::unbox() bring objects to
+ * worklet runtimes.
  */
 class NativeObjectRegistry {
 public:
-  using InstallerFunc = std::function<void(jsi::Runtime &)>;
+  using Reconstructor = std::function<jsi::Value(
+      jsi::Runtime &, std::shared_ptr<jsi::NativeState>)>;
 
   static NativeObjectRegistry &getInstance() {
     static NativeObjectRegistry instance;
     return instance;
   }
 
-  void registerInstaller(const std::string &brand, InstallerFunc installer) {
+  void registerClass(const std::string &brand, Reconstructor reconstructor) {
     std::lock_guard<std::mutex> lock(_mutex);
-    if (_installers.count(brand) != 0) {
+    if (_reconstructors.count(brand) != 0) {
       // The brand is the key unbox() uses to rebuild objects on worklet
       // runtimes - a duplicate would let one class hijack another's unboxing.
       throw std::runtime_error("Duplicate native object brand registered: " +
                                brand);
     }
-    _installers[brand] = std::move(installer);
+    _reconstructors[brand] = std::move(reconstructor);
   }
 
-  bool installPrototype(jsi::Runtime &runtime, const std::string &brand) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    auto it = _installers.find(brand);
-    if (it != _installers.end()) {
-      it->second(runtime);
-      return true;
+  jsi::Value reconstruct(jsi::Runtime &runtime, const std::string &brand,
+                         std::shared_ptr<jsi::NativeState> state) {
+    Reconstructor reconstructor;
+    {
+      std::lock_guard<std::mutex> lock(_mutex);
+      auto it = _reconstructors.find(brand);
+      if (it == _reconstructors.end()) {
+        throw jsi::JSError(runtime,
+                           "No native class registered for brand: " + brand);
+      }
+      reconstructor = it->second;
     }
-    return false;
+    return reconstructor(runtime, std::move(state));
   }
 
 private:
   NativeObjectRegistry() = default;
   std::mutex _mutex;
-  std::unordered_map<std::string, InstallerFunc> _installers;
+  std::unordered_map<std::string, Reconstructor> _reconstructors;
 };
 
 /**
@@ -85,10 +110,12 @@ private:
  * - The NativeState from the original object
  * - The brand name for prototype reconstruction
  *
- * Usage pattern with registerCustomSerializable:
- * - pack(): Call WebGPU.box(obj) to create a BoxedWebGPUObject (HostObject)
+ * Usage pattern with registerCustomSerializable (see
+ * src/external/reanimated/registerWebGPUForReanimated.ts):
+ * - pack(): WebGPUWorkletHelpers::box(obj) creates a BoxedWebGPUObject
  * - The HostObject is serialized by Worklets and transferred to UI runtime
- * - unpack(): Call boxed.unbox() to get back the original object with prototype
+ * - unpack(): Call boxed.unbox() to get the object's wrapper on that runtime
+ *   (cached per runtime, see NativeObject::create), prototype included
  *
  * This is similar to NitroModules.box()/unbox() pattern.
  */
@@ -101,37 +128,15 @@ public:
   jsi::Value get(jsi::Runtime &runtime, const jsi::PropNameID &name) override {
     auto propName = name.utf8(runtime);
     if (propName == "unbox") {
+      auto state = _nativeState;
+      auto brand = _brand;
       return jsi::Function::createFromHostFunction(
           runtime, jsi::PropNameID::forUtf8(runtime, "unbox"), 0,
-          [this](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
-                 const jsi::Value * /*args*/,
-                 size_t /*count*/) -> jsi::Value {
-            // Try to get the prototype from the global constructor
-            auto ctor = rt.global().getProperty(rt, _brand.c_str());
-            if (!ctor.isObject()) {
-              // Constructor doesn't exist on this runtime - install it
-              NativeObjectRegistry::getInstance().installPrototype(rt, _brand);
-              ctor = rt.global().getProperty(rt, _brand.c_str());
-            }
-
-            // Create a new object and attach the native state
-            jsi::Object obj(rt);
-            obj.setNativeState(rt, _nativeState);
-
-            // Set the prototype if constructor exists
-            if (ctor.isObject()) {
-              auto ctorObj = ctor.getObject(rt);
-              auto proto = ctorObj.getProperty(rt, "prototype");
-              if (proto.isObject()) {
-                auto objectCtor =
-                    rt.global().getPropertyAsObject(rt, "Object");
-                auto setPrototypeOf =
-                    objectCtor.getPropertyAsFunction(rt, "setPrototypeOf");
-                setPrototypeOf.call(rt, obj, proto);
-              }
-            }
-
-            return std::move(obj);
+          [state, brand](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+                         const jsi::Value * /*args*/,
+                         size_t /*count*/) -> jsi::Value {
+            return NativeObjectRegistry::getInstance().reconstruct(rt, brand,
+                                                                   state);
           });
     }
     if (propName == "__boxedWebGPU") {
@@ -164,6 +169,105 @@ private:
 };
 
 /**
+ * The native half of the worklet serializer registered in
+ * src/external/reanimated/registerWebGPUForReanimated.ts:
+ *
+ * - isNativeObject(value): true only for objects whose NativeState is a
+ *   NativeObjectBase. Other native-state objects (Skia objects, worklets' own
+ *   serializable refs) and objects that merely inherit from a WebGPU prototype
+ *   (Object.create(device)) are rejected, and no JS property is ever read, so
+ *   getters and Proxy traps of unrelated objects never run.
+ * - box(value): wraps the object into a BoxedWebGPUObject, branded with its
+ *   class name, for unbox() on the target runtime.
+ * - installConstructors(): installs the constructor of every WebGPU class on
+ *   the calling runtime, skipping the ones already there, so `instanceof`
+ *   works against any class on that runtime, including classes no object of
+ *   which was ever created there or crossed into it (unboxing installs only
+ *   the class of the object that crosses). installWebGPU() calls it. The
+ *   class list belongs to the API layer (RNWebGPUManager::installConstructors)
+ *   and is handed in at construction: every API class includes this header,
+ *   which therefore cannot include them back.
+ *
+ * One instance is installed on the main runtime as
+ * globalThis.__webgpuWorkletHelpers and captured by the serializer's
+ * determine/pack worklets. Worklets hands a HostObject to every runtime by
+ * reference, so the helper is available wherever a WebGPU object gets captured
+ * (Reanimated UI runtime, createWorkletRuntime, Vision Camera frame
+ * processors) without installing anything on those runtimes.
+ */
+class WebGPUWorkletHelpers : public jsi::HostObject {
+public:
+  using InstallConstructors = void (*)(jsi::Runtime &);
+
+  explicit WebGPUWorkletHelpers(InstallConstructors installConstructors)
+      : _installConstructors(installConstructors) {}
+
+  jsi::Value get(jsi::Runtime &runtime, const jsi::PropNameID &name) override {
+    auto propName = name.utf8(runtime);
+    if (propName == "installConstructors") {
+      auto install = _installConstructors;
+      return jsi::Function::createFromHostFunction(
+          runtime, name, 0,
+          [install](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+                    const jsi::Value * /*args*/,
+                    size_t /*count*/) -> jsi::Value {
+            if (install != nullptr) {
+              install(rt);
+            }
+            return jsi::Value::undefined();
+          });
+    }
+    if (propName == "isNativeObject") {
+      return jsi::Function::createFromHostFunction(
+          runtime, name, 1,
+          [](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+             const jsi::Value *args, size_t count) -> jsi::Value {
+            return jsi::Value(
+                count > 0 && args[0].isObject() &&
+                args[0].getObject(rt).hasNativeState<NativeObjectBase>(rt));
+          });
+    }
+    if (propName == "box") {
+      return jsi::Function::createFromHostFunction(
+          runtime, name, 1,
+          [](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+             const jsi::Value *args, size_t count) -> jsi::Value {
+            if (count < 1 || !args[0].isObject()) {
+              throw jsi::JSError(rt, "box() expects a WebGPU object");
+            }
+            auto obj = args[0].getObject(rt);
+            if (!obj.hasNativeState<NativeObjectBase>(rt)) {
+              throw jsi::JSError(rt, "box() expects a WebGPU object");
+            }
+            auto state = obj.getNativeState<NativeObjectBase>(rt);
+            return jsi::Object::createFromHostObject(
+                rt, std::make_shared<BoxedWebGPUObject>(state,
+                                                        state->getClassName()));
+          });
+    }
+    return jsi::Value::undefined();
+  }
+
+  void set(jsi::Runtime &runtime, const jsi::PropNameID & /*name*/,
+           const jsi::Value & /*value*/) override {
+    throw jsi::JSError(runtime, "__webgpuWorkletHelpers is read-only");
+  }
+
+  std::vector<jsi::PropNameID>
+  getPropertyNames(jsi::Runtime &runtime) override {
+    std::vector<jsi::PropNameID> names;
+    names.reserve(3);
+    names.push_back(jsi::PropNameID::forUtf8(runtime, "isNativeObject"));
+    names.push_back(jsi::PropNameID::forUtf8(runtime, "box"));
+    names.push_back(jsi::PropNameID::forUtf8(runtime, "installConstructors"));
+    return names;
+  }
+
+private:
+  InstallConstructors _installConstructors;
+};
+
+/**
  * Base class for native objects using the NativeState pattern.
  *
  * Instead of using HostObject (which intercepts all property access),
@@ -192,7 +296,7 @@ private:
  * ```
  */
 template <typename Derived>
-class NativeObject : public jsi::NativeState,
+class NativeObject : public NativeObjectBase,
                      public std::enable_shared_from_this<Derived> {
 public:
   // Marker type for SFINAE detection in JSIConverter
@@ -220,9 +324,23 @@ public:
    * Called automatically by create(), but can be called manually.
    */
   static void installPrototype(jsi::Runtime &runtime) {
-    if (getCachedPrototype(runtime) != nullptr) {
-      return; // Already installed on this runtime
+    ensurePrototype(runtime, JSICache::get(runtime));
+  }
+
+  /**
+   * This class's prototype on `runtime`, installed first if needed. Takes the
+   * runtime's cache so that create() looks it up once per new wrapper.
+   */
+  static jsi::Object &ensurePrototype(jsi::Runtime &runtime,
+                                      JSICache &cache) {
+    if (auto *prototype = cache.getPrototype(prototypeKey())) {
+      return *prototype; // Already installed on this runtime
     }
+
+    // Every wrapper is made by create(), which installs the prototype first,
+    // so the class is registered before any of its objects can be boxed,
+    // whether or not its constructor is ever installed as a global.
+    registerReconstructor();
 
     // Create prototype object
     jsi::Object prototype(runtime);
@@ -294,7 +412,7 @@ public:
     prototype.setProperty(runtime, "toJSON", toJSON);
 
     // Hand the prototype to the runtime-owned cache
-    JSICache::get(runtime).setPrototype(prototypeKey(), std::move(prototype));
+    return cache.setPrototype(prototypeKey(), std::move(prototype));
   }
 
   /**
@@ -304,19 +422,22 @@ public:
    * The constructor throws if called directly (these objects are only
    * created internally by the native code).
    *
-   * Also registers this class with NativeObjectRegistry so that
-   * BoxedWebGPUObject::unbox() can install prototypes on secondary runtimes.
+   * Idempotent per runtime: once the global exists there, later calls return
+   * without touching it, so the constructor object keeps its identity.
+   *
+   * Not needed for objects to cross runtimes: installPrototype() registers
+   * the class with NativeObjectRegistry.
    */
   static void installConstructor(jsi::Runtime &runtime) {
-    // Register this class's installer in the registry (only needs to happen once)
-    static std::once_flag registryFlag;
-    std::call_once(registryFlag, []() {
-      NativeObjectRegistry::getInstance().registerInstaller(
-          Derived::CLASS_NAME,
-          [](jsi::Runtime &rt) { Derived::installConstructor(rt); });
-    });
-
     installPrototype(runtime);
+
+    // Once per runtime. installWebGPU() runs this at the top of every worklet
+    // invocation, and reinstalling would replace the global with a new
+    // function object each time (`const C = GPUBuffer; C === GPUBuffer`
+    // would be false).
+    if (runtime.global().hasProperty(runtime, Derived::CLASS_NAME)) {
+      return;
+    }
 
     auto *prototype = getCachedPrototype(runtime);
     if (prototype == nullptr) {
@@ -345,28 +466,67 @@ public:
   }
 
   /**
-   * Create a JS object with native state attached.
+   * Registers the reconstructor BoxedWebGPUObject::unbox() uses to rebuild
+   * this class's objects (prototype + native state) on another runtime.
+   * Once per process: the registry outlives every runtime.
+   */
+  static void registerReconstructor() {
+    static std::once_flag registryFlag;
+    std::call_once(registryFlag, []() {
+      NativeObjectRegistry::getInstance().registerClass(
+          Derived::CLASS_NAME,
+          [](jsi::Runtime &rt,
+             std::shared_ptr<jsi::NativeState> state) -> jsi::Value {
+            auto instance = std::dynamic_pointer_cast<Derived>(state);
+            if (instance == nullptr) {
+              throw jsi::JSError(rt, "Invalid boxed native object state");
+            }
+            // The constructor makes `instanceof` work on this runtime too
+            // (a no-op once it is installed there).
+            Derived::installConstructor(rt);
+            // Only the wrapper belongs to this runtime. The native object
+            // can be in use on another thread throughout unboxing.
+            return Derived::create(rt, std::move(instance));
+          });
+    });
+  }
+
+  /**
+   * Returns the JS wrapper of `instance` on `runtime`, creating it on first
+   * use.
+   *
+   * A native object has at most one live wrapper per runtime. The wrapper is
+   * cached (weakly, so it stays collectable) in the runtime's JSICache, and
+   * converting the same object again (returning it from another native
+   * call, unboxing it in a worklet on every frame, ...) hands back that
+   * wrapper instead of a new one. Each wrapper reports the native memory the
+   * object owns to the GC of its runtime through setExternalMemoryPressure,
+   * so the memory is charged exactly once per runtime that can reach the
+   * object, however often it is converted; charging every conversion would
+   * multiply the amount by the number of captures in a worklet until Hermes
+   * hit its max heap size. The hint is refreshed on every round trip for
+   * objects whose size changes after creation.
    */
   static jsi::Value create(jsi::Runtime &runtime,
                            std::shared_ptr<Derived> instance) {
-    installPrototype(runtime);
+    auto &cache = JSICache::get(runtime);
+    const void *key = instance.get();
 
-    // Store creation runtime for logging etc.
-    instance->setCreationRuntime(&runtime);
-
-    // Create a new object
-    jsi::Object obj(runtime);
-
-    // Attach native state
-    obj.setNativeState(runtime, instance);
-
-    // Set prototype
-    if (auto *prototype = getCachedPrototype(runtime)) {
-      auto objectCtor = runtime.global().getPropertyAsObject(runtime, "Object");
-      auto setPrototypeOf =
-          objectCtor.getPropertyAsFunction(runtime, "setPrototypeOf");
-      setPrototypeOf.call(runtime, obj, *prototype);
+    auto existing = cache.lockWrapper(runtime, key);
+    if (existing.isObject()) {
+      auto pressure = instance->getMemoryPressure();
+      if (pressure > 0) {
+        existing.getObject(runtime).setExternalMemoryPressure(runtime,
+                                                              pressure);
+      }
+      return existing;
     }
+
+    // Create the object with its prototype in one step, and attach the
+    // native state.
+    auto obj = jsi::Object::create(
+        runtime, jsi::Value(runtime, ensurePrototype(runtime, cache)));
+    obj.setNativeState(runtime, instance);
 
     // Set memory pressure hint for GC
     auto pressure = instance->getMemoryPressure();
@@ -374,6 +534,7 @@ public:
       obj.setExternalMemoryPressure(runtime, pressure);
     }
 
+    cache.setWrapper(runtime, key, obj);
     return std::move(obj);
   }
 
@@ -402,19 +563,8 @@ public:
    */
   virtual size_t getMemoryPressure() { return 1024; }
 
-  /**
-   * Set the creation runtime. Called during create().
-   */
-  void setCreationRuntime(jsi::Runtime *runtime) { _creationRuntime = runtime; }
-
-  /**
-   * Get the creation runtime.
-   * WARNING: This pointer may become invalid if the runtime is destroyed.
-   */
-  jsi::Runtime *getCreationRuntime() const { return _creationRuntime; }
-
 protected:
-  explicit NativeObject(const char *name) : _name(name) {
+  explicit NativeObject(const char *name) : NativeObjectBase(name) {
 #if DEBUG && RNF_ENABLE_LOGS
     Logger::logToConsole("NativeObject", "(MEMORY) Creating %s... ✅", _name);
 #endif
@@ -426,12 +576,27 @@ protected:
 #endif
   }
 
-  const char *_name;
-  jsi::Runtime *_creationRuntime = nullptr;
-
   // ============================================================
   // Helper methods for definePrototype() implementations
   // ============================================================
+
+  /**
+   * Runs a host function body, turning a RangeTypeError (a JS number outside
+   * its WebIDL [EnforceRange] integer range, see EnforceRange.h) into a JS
+   * TypeError, as browsers throw for the same input. Everything else
+   * propagates unchanged.
+   */
+  template <typename Body>
+  static jsi::Value withWebIDLConversions(jsi::Runtime &runtime, Body &&body) {
+    try {
+      return body();
+    } catch (const RangeTypeError &error) {
+      auto typeError = runtime.global().getPropertyAsFunction(runtime, "TypeError");
+      throw jsi::JSError(runtime,
+                         typeError.callAsConstructor(
+                             runtime, jsi::String::createFromUtf8(runtime, error.what())));
+    }
+  }
 
   /**
    * Install a method on the prototype.
@@ -445,8 +610,10 @@ protected:
         [method](jsi::Runtime &rt, const jsi::Value &thisVal,
                  const jsi::Value *args, size_t count) -> jsi::Value {
           auto native = Derived::fromValue(rt, thisVal);
-          return callMethod(native.get(), method, rt, args,
-                            std::index_sequence_for<Args...>{}, count);
+          return withWebIDLConversions(rt, [&] {
+            return callMethod(native.get(), method, rt, args,
+                              std::index_sequence_for<Args...>{}, count);
+          });
         });
     prototype.setProperty(runtime, name, func);
   }
@@ -467,9 +634,11 @@ protected:
         [method](jsi::Runtime &rt, const jsi::Value &thisVal,
                  const jsi::Value *args, size_t count) -> jsi::Value {
           auto native = Derived::fromValue(rt, thisVal);
-          return callMethodWithRuntime(native.get(), method, rt, args,
-                                       std::index_sequence_for<Args...>{},
-                                       count);
+          return withWebIDLConversions(rt, [&] {
+            return callMethodWithRuntime(native.get(), method, rt, args,
+                                         std::index_sequence_for<Args...>{},
+                                         count);
+          });
         });
     prototype.setProperty(runtime, name, func);
   }
@@ -496,19 +665,26 @@ protected:
                 rt, std::move(result));
           }
         });
+    defineGetter(runtime, prototype, name, getterFunc);
+  }
 
-    // Use Object.defineProperty to create a proper getter
-    auto objectCtor = runtime.global().getPropertyAsObject(runtime, "Object");
-    auto defineProperty =
-        objectCtor.getPropertyAsFunction(runtime, "defineProperty");
-
-    jsi::Object descriptor(runtime);
-    descriptor.setProperty(runtime, "get", getterFunc);
-    descriptor.setProperty(runtime, "enumerable", true);
-    descriptor.setProperty(runtime, "configurable", true);
-
-    defineProperty.call(runtime, prototype,
-                        jsi::String::createFromUtf8(runtime, name), descriptor);
+  /**
+   * Install a getter whose native implementation builds the JS value itself,
+   * from the calling jsi::Runtime: for values no JSIConverter produces (null
+   * or a BigInt, say).
+   */
+  static void installGetter(jsi::Runtime &runtime, jsi::Object &prototype,
+                            const char *name,
+                            jsi::Value (Derived::*getter)(jsi::Runtime &)) {
+    auto getterFunc = jsi::Function::createFromHostFunction(
+        runtime, jsi::PropNameID::forUtf8(runtime, std::string("get_") + name),
+        0,
+        [getter](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+          auto native = Derived::fromValue(rt, thisVal);
+          return (native.get()->*getter)(rt);
+        });
+    defineGetter(runtime, prototype, name, getterFunc);
   }
 
   /**
@@ -527,10 +703,12 @@ protected:
             throw jsi::JSError(rt, "Setter requires a value argument");
           }
           auto native = Derived::fromValue(rt, thisVal);
-          auto value =
-              rnwgpu::JSIConverter<std::decay_t<ValueType>>::fromJSI(rt, args[0], false);
-          (native.get()->*setter)(std::move(value));
-          return jsi::Value::undefined();
+          return withWebIDLConversions(rt, [&] {
+            auto value =
+                rnwgpu::JSIConverter<std::decay_t<ValueType>>::fromJSI(rt, args[0], false);
+            (native.get()->*setter)(std::move(value));
+            return jsi::Value::undefined();
+          });
         });
 
     // Use Object.defineProperty to create a proper setter
@@ -588,10 +766,12 @@ protected:
             throw jsi::JSError(rt, "Setter requires a value argument");
           }
           auto native = Derived::fromValue(rt, thisVal);
-          auto value =
-              rnwgpu::JSIConverter<std::decay_t<ValueType>>::fromJSI(rt, args[0], false);
-          (native.get()->*setter)(std::move(value));
-          return jsi::Value::undefined();
+          return withWebIDLConversions(rt, [&] {
+            auto value =
+                rnwgpu::JSIConverter<std::decay_t<ValueType>>::fromJSI(rt, args[0], false);
+            (native.get()->*setter)(std::move(value));
+            return jsi::Value::undefined();
+          });
         });
 
     auto objectCtor = runtime.global().getPropertyAsObject(runtime, "Object");
@@ -609,6 +789,22 @@ protected:
   }
 
 private:
+  // Use Object.defineProperty to create a proper getter
+  static void defineGetter(jsi::Runtime &runtime, jsi::Object &prototype,
+                           const char *name, const jsi::Function &getterFunc) {
+    auto objectCtor = runtime.global().getPropertyAsObject(runtime, "Object");
+    auto defineProperty =
+        objectCtor.getPropertyAsFunction(runtime, "defineProperty");
+
+    jsi::Object descriptor(runtime);
+    descriptor.setProperty(runtime, "get", getterFunc);
+    descriptor.setProperty(runtime, "enumerable", true);
+    descriptor.setProperty(runtime, "configurable", true);
+
+    defineProperty.call(runtime, prototype,
+                        jsi::String::createFromUtf8(runtime, name), descriptor);
+  }
+
   // Helper to call a method that takes the calling jsi::Runtime as its first
   // parameter, with JSI argument conversion for the rest and JSI conversion of
   // the result.
@@ -618,11 +814,18 @@ private:
                         ReturnType (Derived::*method)(jsi::Runtime &, Args...),
                         jsi::Runtime &runtime, const jsi::Value *args,
                         std::index_sequence<Is...>, size_t count) {
-    ReturnType result = (obj->*method)(
-        runtime, rnwgpu::JSIConverter<std::decay_t<Args>>::fromJSI(
-                     runtime, args[Is], Is >= count)...);
-    return rnwgpu::JSIConverter<std::decay_t<ReturnType>>::toJSI(
-        runtime, std::move(result));
+    if constexpr (std::is_same_v<ReturnType, void>) {
+      (obj->*method)(runtime,
+                     rnwgpu::JSIConverter<std::decay_t<Args>>::fromJSI(
+                         runtime, args[Is], Is >= count)...);
+      return jsi::Value::undefined();
+    } else {
+      ReturnType result = (obj->*method)(
+          runtime, rnwgpu::JSIConverter<std::decay_t<Args>>::fromJSI(
+                       runtime, args[Is], Is >= count)...);
+      return rnwgpu::JSIConverter<std::decay_t<ReturnType>>::toJSI(
+          runtime, std::move(result));
+    }
   }
 
   // Helper to call a method with JSI argument conversion

@@ -28,11 +28,22 @@ public:
   ~RNWebGPUManager();
 
   /**
-   * Install global helper functions for Worklets serialization.
-   * This installs __webgpuIsWebGPUObject and __webgpuBox on the global object.
-   * Can be called on any runtime (main JS, UI, or custom worklet runtimes).
+   * Installs globalThis.__webgpuWorkletHelpers, the HostObject the worklet
+   * serializer (registerWebGPUForReanimated) captures to detect and box
+   * WebGPU objects. Only needed on the main runtime: the serializer worklets
+   * carry it to every other runtime by reference. See WebGPUWorkletHelpers.
    */
   static void installWebGPUWorkletHelpers(jsi::Runtime &runtime);
+
+  /**
+   * Installs the constructor of every WebGPU API class on `runtime` (see
+   * NativeObject::installConstructor), skipping the ones already there. Runs
+   * on the main runtime at startup and, through
+   * __webgpuWorkletHelpers.installConstructors(), on every runtime that calls
+   * installWebGPU(). RNWebGPU itself is not part of it: that global is the
+   * module instance, main runtime only.
+   */
+  static void installConstructors(jsi::Runtime &runtime);
 
   /**
    * Applies a surface attach latched by the platform UI thread (see

@@ -1,15 +1,20 @@
 import React from "react";
 import { StyleSheet } from "react-native";
-import type { Int32 } from "react-native/Libraries/Types/CodegenTypes";
-import type { ViewProps } from "react-native";
+import type { CodegenTypes, ViewProps } from "react-native";
 
 import { contextIdToId } from "./utils";
 
 export interface NativeProps extends ViewProps {
-  contextId: Int32;
-  opaque?: boolean;
-  androidSurfaceType?: "auto" | "SurfaceView" | "TextureView";
+  contextId: CodegenTypes.Int32;
+  // The `android` prop, resolved: Android-only, never reaches the DOM
+  androidBackingView?: "TextureView" | "SurfaceView";
+  androidOpaque?: boolean;
   androidZOrderOnTop?: boolean;
+  androidZOrderMediaOverlay?: boolean;
+  // The `colorSpace` and `toneMapping` props, resolved: Apple-only, never
+  // reach the DOM (on the web, configure() applies them)
+  appleDisplayP3?: boolean;
+  appleExtendedDynamicRange?: boolean;
 }
 
 // eslint-disable-next-line import/no-default-export
@@ -19,9 +24,12 @@ export default function WebGPUViewNativeComponent(
   const {
     contextId,
     style,
-    opaque = true,
-    androidSurfaceType: _androidSurfaceType,
+    androidBackingView: _androidBackingView,
+    androidOpaque: _androidOpaque,
     androidZOrderOnTop: _androidZOrderOnTop,
+    androidZOrderMediaOverlay: _androidZOrderMediaOverlay,
+    appleDisplayP3: _appleDisplayP3,
+    appleExtendedDynamicRange: _appleExtendedDynamicRange,
     ...rest
   } = props;
 
@@ -34,7 +42,6 @@ export default function WebGPUViewNativeComponent(
     style: {
       ...styles.view,
       ...styles.flex1,
-      ...(opaque ? { backgroundColor: "white" } : {}),
       ...(typeof style === "object" ? style : {}),
     },
   });

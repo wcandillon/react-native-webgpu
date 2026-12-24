@@ -6,6 +6,9 @@
     "gpu-device-provider",
     "warn-if-not-hardware-accelerated",
     "install-webgpu",
-    "gpu-device-extensions"
+    "gpu-device-extensions",
+    "native-buffer",
+    "draw-element-image-to-texture",
+    "request-animation-frame"
   ]
 }

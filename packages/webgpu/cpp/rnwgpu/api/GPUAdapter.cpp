@@ -12,12 +12,16 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #include "Convertors.h"
+#include "DawnBlobCache.h"
 
 #include "GPUFeatures.h"
 #include "JSIConverter.h"
-#include "RnFeatures.h"
+#include "NativeFrameFeatures.h"
 #include "WGPULogger.h"
 
 namespace rnwgpu {
@@ -25,29 +29,24 @@ namespace rnwgpu {
 async::AsyncTaskHandle GPUAdapter::requestDevice(
     jsi::Runtime &runtime,
     std::optional<std::shared_ptr<GPUDeviceDescriptor>> descriptor) {
-  // Enable the react-native-wgpu "native-texture" umbrella by default, mirroring
-  // the web where importExternalTexture is core and needs no feature request.
-  // We append the umbrella's backing Dawn features to requiredFeatures so the
-  // capability is on without the caller listing it. Two rules keep this safe:
-  //   - All-or-nothing: only inject when the adapter supports *every* backing
-  //     feature (same semantics as maybeSynthesizeRnNativeTextureFeature). On a
-  //     web/fallback adapter the backing set is empty or unsupported, so this is
-  //     a no-op and device creation is unaffected.
-  //   - Requesting a feature the adapter doesn't support makes RequestDevice
-  //     fail, hence the support check below.
-  // Callers can still pass "rnwebgpu/native-texture" explicitly; the dedupe
-  // keeps that idempotent.
+  // Native frame import (importSharedTextureMemory, importExternalTexture,
+  // copyExternalImageToTexture with a NativeBuffer) needs no feature
+  // request, like importExternalTexture on the web: the Dawn features behind
+  // it are added to requiredFeatures here, each one when the adapter supports
+  // it. Requesting a feature the adapter lacks would make RequestDevice fail,
+  // so a fallback adapter (emulators, the web) still gets a device, without
+  // the capability; the first import then reports what is missing.
   {
-    auto backing = rnNativeTextureBackingFeatures();
-    if (!backing.empty()) {
+    auto native = nativeFrameImportFeatures();
+    if (!native.empty()) {
       wgpu::SupportedFeatures supported;
       _instance.GetFeatures(&supported);
       std::unordered_set<wgpu::FeatureName> supportedSet(
           supported.features, supported.features + supported.featureCount);
-      bool allSupported = std::all_of(
-          backing.begin(), backing.end(),
-          [&](wgpu::FeatureName f) { return supportedSet.count(f) > 0; });
-      if (allSupported) {
+      for (auto f : native) {
+        if (supportedSet.count(f) == 0) {
+          continue;
+        }
         if (!descriptor.has_value()) {
           descriptor = std::make_shared<GPUDeviceDescriptor>();
         }
@@ -56,11 +55,8 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
           desc->requiredFeatures = std::vector<wgpu::FeatureName>{};
         }
         auto &features = desc->requiredFeatures.value();
-        for (auto f : backing) {
-          if (std::find(features.begin(), features.end(), f) ==
-              features.end()) {
-            features.push_back(f);
-          }
+        if (std::find(features.begin(), features.end(), f) == features.end()) {
+          features.push_back(f);
         }
       }
     }
@@ -101,8 +97,7 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
         if (std::find(features.begin(), features.end(),
                       wgpu::FeatureName::ImplicitDeviceSynchronization) ==
             features.end()) {
-          features.push_back(
-              wgpu::FeatureName::ImplicitDeviceSynchronization);
+          features.push_back(wgpu::FeatureName::ImplicitDeviceSynchronization);
         }
       }
     }
@@ -167,7 +162,14 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
         message.length > 0 ? std::string(message.data, message.length) : "";
     std::string fullMessage =
         msg.length() > 0 ? std::string(errorType) + ": " + msg : "no message";
+#ifdef __ANDROID__
+    // stderr goes nowhere in an Android app; logcat is where the message can
+    // be read (and where CI collects it).
+    __android_log_print(ANDROID_LOG_ERROR, "WebGPU", "Uncaptured error: %s",
+                        fullMessage.c_str());
+#else
     fprintf(stderr, "%s\n", fullMessage.c_str());
+#endif
 
     // Look up the GPUDevice from the registry and notify it
     if (auto gpuDevice = GPUDevice::lookupDevice(device.Get())) {
@@ -177,7 +179,7 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
   std::string label =
       descriptor.has_value() ? descriptor.value()->label.value_or("") : "";
 
-  auto creationRuntime = getCreationRuntime();
+  auto creationRuntime = &_async->runtime();
   // Post to the CALLING runtime's context so the promise settles on the
   // thread that requested it (see GPUBuffer::mapAsync). The GPUDevice is also
   // bound to this context, honoring the contract that a device belongs to the
@@ -211,25 +213,102 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
             }
           }
         }
-// TODO: in the latest version of Dawn, this won't be needed (https://issues.chromium.org/issues/42241591)
+// TODO: in the latest version of Dawn, this won't be needed
+// (https://issues.chromium.org/issues/42241591)
 #if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
         // The iOS Simulator only advertises MTLFeatureSet_iOS_GPUFamily2, so
-        // Dawn defaults disable_base_instance/disable_base_vertex on and then
-        // rejects every draw with a non-zero firstInstance or baseVertex,
-        // both core WebGPU. The simulator forwards Metal calls to the host
-        // GPU, which does support base vertex/instance drawing, so force the
-        // toggles off. Device builds are unaffected: WebGPU-capable iPhones
-        // and iPads are all GPUFamily3+. These are device-stage toggles, so
-        // they must be chained here rather than on the instance descriptor
-        // (instance-stage toggle parsing silently drops them).
+        // Dawn turns on toggles that reject core WebGPU features. The
+        // simulator forwards Metal calls to the host GPU, which supports
+        // them, so force these toggles off unless the caller enables them
+        // through dawnToggles. Device builds are unaffected: WebGPU-capable
+        // iPhones and iPads are all GPUFamily3+. These are device-stage
+        // toggles, so they must be chained here rather than on the instance
+        // descriptor (instance-stage toggle parsing silently drops them).
+        //
+        // - disable_base_instance, disable_base_vertex: Dawn rejects every
+        //   draw with a non-zero firstInstance or baseVertex.
+        //   TODO: newer Dawn no longer needs these two
+        //   (https://issues.chromium.org/issues/42241591).
+        // - metal_disable_sampler_compare: Dawn rejects any sampler with a
+        //   compare function, and the error loses the device. Upstream has
+        //   no fix for this one, so keep it when updating Dawn. Apple does
+        //   not document compare functions on the Simulator: this relies on
+        //   the host GPU and was checked on an iPhone 11 Simulator (iOS 17,
+        //   Xcode 26.6). If shadows look wrong on the Simulator only, look
+        //   here first.
         static const char *const kSimulatorDisabledToggles[] = {
-            "disable_base_instance", "disable_base_vertex"};
+            "disable_base_instance", "disable_base_vertex",
+            "metal_disable_sampler_compare"};
         for (const char *name : kSimulatorDisabledToggles) {
           const bool explicitlyEnabled = std::any_of(
               enabledToggles.begin(), enabledToggles.end(),
               [name](const char *t) { return std::strcmp(t, name) == 0; });
           if (!explicitlyEnabled) {
             disabledToggles.push_back(name);
+          }
+        }
+#endif
+#if defined(__ANDROID__)
+        // Dawn checks the memory a VkImage needs for an imported
+        // AHardwareBuffer against the allocation size the driver reports for
+        // the buffer, and some drivers report it wrong: Dawn itself skips the
+        // check on Samsung, Qualcomm and Huawei drivers
+        // (https://crbug.com/333424893). The emulator (gfxstream) reports 0
+        // for the buffers HWUI draws into, which rejects every view snapshot
+        // and SurfaceControl import there, so skip it on all of Android unless
+        // the caller disables the toggle. Dawn drops unknown toggle names, so a
+        // build without this toggle is unaffected.
+        //
+        // One VkPipelineCache per device, as Chrome configures Dawn on every
+        // Vulkan device. Without it Dawn creates a VkPipelineCache for each
+        // pipeline it compiles, serializes it (for a blob cache these devices
+        // do not have) and destroys it, on each of its worker threads at
+        // once: that destructor is where the Imagination PowerVR driver
+        // (MediaTek mt6855) segfaults while Skia Graphite compiles its
+        // pipelines (wcandillon/react-native-skia#4340). With one cache the
+        // only vkDestroyPipelineCache runs at device teardown, and pipelines
+        // that share binaries compile faster. Dawn writes that cache to the
+        // blob cache only when told the device is idle, which GPUDevice does
+        // (see GPUDevice::flushPipelineCache).
+        static const char *const kAndroidEnabledToggles[] = {
+            "ignore_imported_ahardwarebuffer_vulkan_image_size",
+            "vulkan_monolithic_pipeline_cache"};
+        for (const char *name : kAndroidEnabledToggles) {
+          const auto named = [name](const char *t) {
+            return std::strcmp(t, name) == 0;
+          };
+          const bool explicitlyDisabled = std::any_of(
+              disabledToggles.begin(), disabledToggles.end(), named);
+          const bool alreadyEnabled =
+              std::any_of(enabledToggles.begin(), enabledToggles.end(), named);
+          if (!explicitlyDisabled && !alreadyEnabled) {
+            enabledToggles.push_back(name);
+          }
+        }
+#endif
+#if defined(__APPLE__)
+        // iOS refuses GPU work from an app in the background, and Dawn loses
+        // the device over a refused command buffer. With this toggle Dawn
+        // holds the commits while the app is in the background, from
+        // UIApplication's own notifications, and commits them when it comes
+        // back: nothing is lost, nothing is refused, and a promise on the
+        // held work settles once the app is back (the same toggle Skia
+        // requests on the device it shares, see react-native-skia's
+        // DawnUtils::requestDevice). Dawn applies it on iOS and tvOS only, and
+        // a Dawn without it (Dawn binaries releases before 157.1.0) drops
+        // the name. The caller opts out through disabledToggles.
+        {
+          static const char *const kName =
+              "metal_suspend_submissions_in_background";
+          const auto named = [](const char *t) {
+            return std::strcmp(t, kName) == 0;
+          };
+          const bool explicitlyDisabled = std::any_of(
+              disabledToggles.begin(), disabledToggles.end(), named);
+          const bool alreadyEnabled =
+              std::any_of(enabledToggles.begin(), enabledToggles.end(), named);
+          if (!explicitlyDisabled && !alreadyEnabled) {
+            enabledToggles.push_back(kName);
           }
         }
 #endif
@@ -240,8 +319,14 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
           toggles.disabledToggles = disabledToggles.data();
           deviceDesc.nextInChain = &toggles;
         }
-        _instance.RequestDevice(
-            &deviceDesc, wgpu::CallbackMode::AllowProcessEvents,
+        // Compiled pipelines are kept on disk across launches (see
+        // DawnBlobCache). Chained in front of the toggles, and alive for the
+        // synchronous RequestDevice call below, like them.
+        WGPUDawnCacheDeviceDescriptor blobCache =
+            WGPU_DAWN_CACHE_DEVICE_DESCRIPTOR_INIT;
+        DawnBlobCache::chain(deviceDesc, blobCache);
+        return _instance.RequestDevice(
+            &deviceDesc, wgpu::CallbackMode::AllowSpontaneous,
             [context, resolve, reject, label, creationRuntime,
              deviceLostBinding](wgpu::RequestDeviceStatus status,
                                 wgpu::Device device, wgpu::StringView message) {
@@ -290,13 +375,15 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
                   },
                   creationRuntime);
 
-              auto deviceHost = std::make_shared<GPUDevice>(std::move(device),
-                                                            context, label);
+              auto deviceHost =
+                  std::make_shared<GPUDevice>(std::move(device), context, label,
+                                              GPUDevice::Origin::Requested);
               *deviceLostBinding = deviceHost;
 
               // Register the device in the static registry so the uncaptured
               // error callback can find it
-              GPUDevice::registerDevice(deviceHost->get().Get(), deviceHost);
+              GPUDevice::registerDevice(deviceHost->get().Get(),
+                                        deviceHost.get());
 
               resolve([deviceHost = std::move(deviceHost)](
                           jsi::Runtime &runtime) mutable {
@@ -311,32 +398,26 @@ std::unordered_set<std::string> GPUAdapter::getFeatures() {
   wgpu::SupportedFeatures supportedFeatures;
   _instance.GetFeatures(&supportedFeatures);
   std::unordered_set<std::string> result;
-  std::unordered_set<wgpu::FeatureName> enabled;
   for (size_t i = 0; i < supportedFeatures.featureCount; ++i) {
-    auto feature = supportedFeatures.features[i];
-    enabled.insert(feature);
     std::string name;
-    convertEnumToJSUnion(feature, &name);
+    convertEnumToJSUnion(supportedFeatures.features[i], &name);
     if (name != "") {
       result.insert(name);
     }
   }
-  maybeSynthesizeRnNativeTextureFeature(enabled, result);
   return result;
 }
 
 std::shared_ptr<GPUSupportedLimits> GPUAdapter::getLimits() {
   wgpu::Limits limits{};
-  if (!_instance.GetLimits(&limits)) {
+  if (_instance.GetLimits(&limits) != wgpu::Status::Success) {
     throw std::runtime_error("Failed to get limits");
   }
   return std::make_shared<GPUSupportedLimits>(limits);
 }
 
 std::shared_ptr<GPUAdapterInfo> GPUAdapter::getInfo() {
-  wgpu::AdapterInfo info = {};
-  _instance.GetInfo(&info);
-  return std::make_shared<GPUAdapterInfo>(info);
+  return GPUAdapterInfo::fromAdapter(_instance);
 }
 
 } // namespace rnwgpu

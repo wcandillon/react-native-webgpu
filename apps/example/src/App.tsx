@@ -1,5 +1,6 @@
 import "./resolveAssetSourcePolyfill";
 
+import type { LinkingOptions } from "@react-navigation/native";
 import { NavigationContainer } from "@react-navigation/native";
 import { createStackNavigator } from "@react-navigation/stack";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -21,7 +22,8 @@ import { RenderBundles } from "./RenderBundles";
 import { ABuffer } from "./ABuffer";
 import { OcclusionQuery } from "./OcclusionQuery";
 import { ComputeBoids } from "./ComputeBoids";
-import { MNISTInference } from "./MNISTInference";
+// TODO: Restore MNIST when Skia supports SDK-based Dawn preparation.
+// import { MNISTInference } from "./MNISTInference";
 import { Wireframe } from "./Wireframe";
 import { Resize } from "./Resize";
 import { Particules } from "./Particles";
@@ -34,6 +36,7 @@ import { CanvasAPI } from "./CanvasAPI";
 import { Tensorflow } from "./Tensorflow";
 import { ComputeToys } from "./ComputeToys";
 import { Reanimated } from "./Reanimated";
+import { FramePacing } from "./FramePacing/FramePacing";
 import { AsyncStarvation } from "./Diagnostics/AsyncStarvation";
 import { DeviceLostHang } from "./Diagnostics/DeviceLostHang";
 import { DiagnosticsList } from "./Diagnostics/DiagnosticsList";
@@ -45,12 +48,17 @@ import { RenderAfterUnmount } from "./Diagnostics/RenderAfterUnmount";
 import { BackgroundDetach } from "./Diagnostics/BackgroundDetach";
 import { SurfaceChurn } from "./Diagnostics/SurfaceChurn";
 import { TransparencyMode } from "./Diagnostics/TransparencyMode";
+import { DeviceDestroyBeforeDetach } from "./Diagnostics/DeviceDestroyBeforeDetach";
 import { StorageBufferVertices } from "./StorageBufferVertices";
 import { SharedTextureMemory } from "./SharedTextureMemory";
 import { ImportExternalTexture } from "./ImportExternalTexture";
 import { VisionCamera } from "./VisionCamera";
 import { SixteenBitTextures } from "./SixteenBitTextures";
 import { PresentModeExample } from "./PresentMode";
+import { ViewSnapshot } from "./ViewSnapshot";
+import { NativeBufferView } from "./NativeBufferView";
+// TODO: Restore this demo when Skia supports SDK-based Dawn preparation.
+// import { IconBenchmark } from "./IconBenchmark";
 
 // The two lines below are needed by three.js
 import "fast-text-encoding";
@@ -59,6 +67,73 @@ const CI = process.env.CI === "true";
 
 const Stack = createStackNavigator<Routes>();
 
+// Deep links, one path per screen.
+const linking: LinkingOptions<Routes> = {
+  config: {
+    screens: {
+      Home: "",
+      HelloTriangle: "hello-triangle",
+      HelloTriangleMSAA: "hello-triangle-msaa",
+      PresentMode: "present-mode",
+      ImageBlur: "image-blur",
+      ComputeToys: "compute-toys",
+      ThreeJS: "three-js",
+      Tensorflow: "tensorflow",
+      CanvasAPI: "canvas-api",
+      Cube: "cube",
+      InstancedCube: "instanced-cube",
+      TexturedCube: "textured-cube",
+      FractalCube: "fractal-cube",
+      Cubemap: "cubemap",
+      SamplerParameters: "sampler-parameters",
+      RenderBundles: "render-bundles",
+      ReversedZ: "reversed-z",
+      ABuffer: "a-buffer",
+      OcclusionQuery: "occlusion-query",
+      // MNISTInference: "mnist-inference",
+      ComputeBoids: "compute-boids",
+      ShadowMapping: "shadow-mapping",
+      DeferedRendering: "deferred-rendering",
+      Wireframe: "wireframe",
+      Particles: "particles",
+      Resize: "resize",
+      Tests: "tests",
+      GradientTiles: "gradient-tiles",
+      Reanimated: "reanimated",
+      FramePacing: "frame-pacing",
+      Diagnostics: "diagnostics",
+      AsyncStarvation: "diagnostics/async-starvation",
+      DeviceLostHang: "diagnostics/device-lost-hang",
+      WorkletRequestAdapter: "diagnostics/worklet-request-adapter",
+      ReloadLifecycle: "diagnostics/reload-lifecycle",
+      ContextEdgeCases: "diagnostics/context-edge-cases",
+      ViewFormatsUseAfterFree: "diagnostics/view-formats-use-after-free",
+      RenderAfterUnmount: "diagnostics/render-after-unmount",
+      BackgroundDetach: "diagnostics/background-detach",
+      SurfaceChurn: "diagnostics/surface-churn",
+      TransparencyMode: "diagnostics/transparency-mode",
+      DeviceDestroyBeforeDetach: "diagnostics/device-destroy-before-detach",
+      StorageBufferVertices: "storage-buffer-vertices",
+      SharedTextureMemory: "shared-texture-memory",
+      ImportExternalTexture: "import-external-texture",
+      VisionCamera: "vision-camera",
+      SixteenBitTextures: "sixteen-bit-textures",
+      ViewSnapshot: "view-snapshot",
+      NativeBufferView: "native-buffer-view",
+      // IconBenchmark: "icon-benchmark",
+    },
+  },
+  // react-native-test-app registers its bundle id as the iOS URL scheme, and
+  // iOS is the one platform where a URL is the only way to drive the app
+  // from outside: accept it next to rnwebgpu://. Prefixes match
+  // case-sensitively, so both spellings are listed.
+  prefixes: [
+    "rnwebgpu://",
+    "com.microsoft.ReactTestApp://",
+    "com.microsoft.reacttestapp://",
+  ],
+};
+
 function App() {
   const assets = useAssets();
   if (assets === null) {
@@ -66,7 +141,7 @@ function App() {
   }
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <NavigationContainer>
+      <NavigationContainer linking={linking}>
         <Stack.Navigator
           initialRouteName={CI ? "Tests" : "Home"}
           screenOptions={{ cardStyle: { flex: 1 } }}
@@ -100,7 +175,7 @@ function App() {
           <Stack.Screen name="ReversedZ" component={ReversedZ} />
           <Stack.Screen name="ABuffer" component={ABuffer} />
           <Stack.Screen name="OcclusionQuery" component={OcclusionQuery} />
-          <Stack.Screen name="MNISTInference" component={MNISTInference} />
+          {/* <Stack.Screen name="MNISTInference" component={MNISTInference} /> */}
           <Stack.Screen name="ComputeBoids" component={ComputeBoids} />
           <Stack.Screen name="ShadowMapping" component={ShadowMapping} />
           <Stack.Screen name="DeferedRendering" component={DeferedRendering} />
@@ -112,6 +187,11 @@ function App() {
           </Stack.Screen>
           <Stack.Screen name="GradientTiles" component={GradientTiles} />
           <Stack.Screen name="Reanimated" component={Reanimated} />
+          <Stack.Screen
+            name="FramePacing"
+            component={FramePacing}
+            options={{ title: "Frame Pacing" }}
+          />
           <Stack.Screen
             name="Diagnostics"
             component={DiagnosticsList}
@@ -137,6 +217,10 @@ function App() {
           <Stack.Screen name="SurfaceChurn" component={SurfaceChurn} />
           <Stack.Screen name="TransparencyMode" component={TransparencyMode} />
           <Stack.Screen
+            name="DeviceDestroyBeforeDetach"
+            component={DeviceDestroyBeforeDetach}
+          />
+          <Stack.Screen
             name="StorageBufferVertices"
             component={StorageBufferVertices}
           />
@@ -153,6 +237,9 @@ function App() {
             name="SixteenBitTextures"
             component={SixteenBitTextures}
           />
+          <Stack.Screen name="ViewSnapshot" component={ViewSnapshot} />
+          <Stack.Screen name="NativeBufferView" component={NativeBufferView} />
+          {/* <Stack.Screen name="IconBenchmark" component={IconBenchmark} /> */}
         </Stack.Navigator>
       </NavigationContainer>
     </GestureHandlerRootView>

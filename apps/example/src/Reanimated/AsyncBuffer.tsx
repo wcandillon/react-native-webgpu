@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { CanvasRef, RNCanvasContext } from "react-native-webgpu";
-import { Canvas, GPUBufferUsage, GPUMapMode } from "react-native-webgpu";
+import {
+  Canvas,
+  GPUBufferUsage,
+  GPUMapMode,
+  cancelAnimationFrame,
+  requestAnimationFrame,
+} from "react-native-webgpu";
 import type { SharedValue } from "react-native-reanimated";
 import { useSharedValue } from "react-native-reanimated";
 
@@ -142,8 +148,8 @@ export const webGPUAsyncDemo = (
 };
 
 interface AsyncBufferExampleProps {
-  // Schedules the worklet on a given runtime (e.g. runOnUI for the UI thread,
-  // or runOnRuntime(runtime, ...) for a dedicated worklet runtime).
+  // Schedules the worklet on a given runtime (e.g. scheduleOnUI for the UI thread,
+  // or scheduleOnRuntime(runtime, ...) for a dedicated worklet runtime).
   run: (
     worklet: typeof webGPUAsyncDemo,
   ) => (

@@ -12,10 +12,12 @@ import type { Server, WebSocket } from "ws";
 import type { Browser, Page } from "puppeteer";
 
 import type { GPUOffscreenCanvas } from "../Offscreen";
+import type { CanvasRef, GpuMemory } from "../types";
 
 import { cubeVertexArray } from "./components/cube";
 import { redFragWGSL, triangleVertWGSL } from "./components/triangle";
 import { DEBUG, NODE_WEBGPU, REFERENCE, TEST_SERVER_PORT } from "./config";
+import type { Channel } from "./components/Channel";
 
 jest.setTimeout(180 * 1000);
 
@@ -25,6 +27,8 @@ declare global {
   var testServer: Server;
   var testFixtureServer: HTTPServer;
   var testClient: WebSocket;
+  // The calls to the app that said hello last (see Channel).
+  var testChannel: Channel | undefined;
   var testOS: TestOS;
   var testArch: "paper" | "fabric";
   var testHost: string;
@@ -54,6 +58,64 @@ interface GPUTestingContext {
   workletDeviceStress?: (
     device: GPUDevice,
   ) => Promise<{ jsOk: boolean; workletOk: boolean }>;
+  // Native app harness only: helpers for the worklet serializer spec
+  // (WorkletSerialization.spec.ts), see
+  // apps/example/src/components/workletSerialization.ts.
+  workletSerialization?: {
+    gpuMemory: (device: GPUDevice) => Promise<GpuMemory | null>;
+    foreignNativeStateObject: () => object;
+    roundTripBuffer: (buffer: GPUBuffer) => Promise<{
+      size: number;
+      label: string;
+      isGPUBuffer: boolean;
+      sameObjectBack: boolean;
+      error?: string;
+    }>;
+    roundTripImageBitmap: (bitmap: ImageBitmap) => Promise<{
+      width: number;
+      height: number;
+      isImageBitmap: boolean;
+      sameObjectBack: boolean;
+      error?: string;
+    }>;
+    roundTripCanvas: (canvas: { width: number }) => Promise<{
+      width: number;
+      sameObjectBack: boolean;
+      error?: string;
+    }>;
+    captureForeign: (
+      value: object,
+    ) => Promise<{ threw: boolean; message: string; typeOnWorklet: string }>;
+    installsConstructors: (device: GPUDevice) => Promise<{
+      renderBundleEncoder: string;
+      passIsComputePassEncoder: boolean;
+      passIsRenderBundleEncoder: boolean;
+      stableIdentity: boolean;
+      error?: string;
+    }>;
+  };
+  // Native app harness only: the flags as the package exports them
+  // (src/constants.ts), next to the globals of the same name.
+  exportedFlags?: {
+    GPUBufferUsage: typeof GPUBufferUsage;
+    GPUColorWrite: typeof GPUColorWrite;
+    GPUMapMode: typeof GPUMapMode;
+    GPUShaderStage: typeof GPUShaderStage;
+    GPUTextureUsage: typeof GPUTextureUsage;
+  };
+  // Native app harness only: a mounted probe view for the
+  // drawElementImageToTexture spec (its React tag, its size in points and the
+  // device pixel ratio). See apps/example/src/Tests.tsx.
+  views?: {
+    canvas: CanvasRef | null;
+    probe: number | null;
+    probeSize: number;
+    pixelRatio: number;
+  };
+  // Native app harness only: Skia's Graphite device wrapped with
+  // importDevice(), or null when Skia has no GPU. See ImportDevice.spec.ts
+  // and apps/example/src/Tests.tsx.
+  importSkiaDevice?: () => GPUDevice | null;
   mat4: typeof mat4;
   vec3: typeof vec3;
   mat3: typeof mat3;
@@ -62,12 +124,7 @@ interface GPUTestingContext {
 type Ctx = Record<string, unknown>;
 
 type JSONValue =
-  | { [key: string]: JSONValue }
-  | JSONValue[]
-  | number
-  | string
-  | boolean
-  | null;
+  { [key: string]: JSONValue } | JSONValue[] | number | string | boolean | null;
 
 interface TestingClient {
   eval<C = Ctx, R = JSONValue>(
@@ -106,49 +163,14 @@ class RemoteTestingClient implements TestingClient {
     context?: C,
   ): Promise<R> {
     const ctx = this.prepareContext(context ?? {});
-    const body = { code: fn.toString(), ctx };
-    return this.handleResponse<R>(JSON.stringify(body));
+    return this.channel.call<R>("eval", { code: fn.toString(), ctx });
   }
 
-  private handleResponse<R>(body: string): Promise<R> {
-    // Guard against an eval that never replies (e.g. the device threw and could
-    // not post a result back). Without this the host would await forever and a
-    // single failing case would stall the whole serial suite.
-    const EVAL_TIMEOUT_MS = 30 * 1000;
-    return new Promise((resolve, reject) => {
-      const onMessage = (raw: Buffer) => {
-        clearTimeout(timeout);
-        const response = JSON.parse(raw.toString());
-        // The device reports a thrown error as { $$error: message } so the
-        // matching test can `.rejects` instead of hanging on a missing reply.
-        if (
-          response !== null &&
-          typeof response === "object" &&
-          "$$error" in response
-        ) {
-          reject(new Error(String((response as { $$error: unknown }).$$error)));
-        } else {
-          resolve(response);
-        }
-      };
-      const timeout = setTimeout(() => {
-        this.client.off("message", onMessage);
-        reject(
-          new Error(
-            `eval timed out after ${EVAL_TIMEOUT_MS}ms without a response from the device`,
-          ),
-        );
-      }, EVAL_TIMEOUT_MS);
-      this.client.once("message", onMessage);
-      this.client.send(body);
-    });
-  }
-
-  private get client() {
-    if (global.testClient === null) {
+  private get channel() {
+    if (global.testChannel === undefined) {
       throw new Error("Client is not connected. Did you call init?");
     }
-    return global.testClient!;
+    return global.testChannel;
   }
 
   private prepareContext<C extends Ctx>(context?: C): C {
@@ -659,8 +681,7 @@ class NodeTestingClient implements TestingClient {
           ? (rest.slice(0, 4) as number[])
           : undefined;
       const options = (cropRect !== undefined ? rest[4] : rest[0]) as
-        | PolyfillImageBitmapOptions
-        | undefined;
+        PolyfillImageBitmapOptions | undefined;
       if (source instanceof ArrayBuffer) {
         return decodePng(new Uint8Array(source), cropRect, options);
       }

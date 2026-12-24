@@ -1,25 +1,58 @@
-import React, { useEffect, useState } from "react";
-import { Dimensions, Text, View, Image } from "react-native";
-import { GPUOffscreenCanvas } from "react-native-webgpu";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Dimensions,
+  Text,
+  View,
+  Image,
+  PixelRatio,
+  findNodeHandle,
+} from "react-native";
+import {
+  Canvas,
+  GPUOffscreenCanvas,
+  useCanvasRef,
+  // importDevice,
+  // The flags as the package exports them, not the globals of the same name
+  // (see the `exportedFlags` spec in Constants.spec.ts).
+  GPUBufferUsage as exportedBufferUsage,
+  GPUColorWrite as exportedColorWrite,
+  GPUMapMode as exportedMapMode,
+  GPUShaderStage as exportedShaderStage,
+  GPUTextureUsage as exportedTextureUsage,
+} from "react-native-webgpu";
+// Imported after react-native-webgpu on purpose: webgpu installs natively on
+// import and settles on a Dawn instance of its own while Skia's library is not
+// loaded yet. On Android, Skia's device then lives on a second instance, and
+// ImportDevice.spec.ts relies on that split to cover importDevice() across
+// instances.
+// import { Skia } from "react-native-skia";
 import { mat4, vec3, mat3 } from "wgpu-matrix";
 
+import { serve } from "./serve";
 import { useClient } from "./useClient";
 import { cubeVertexArray } from "./components/cube";
 import { redFragWGSL, triangleVertWGSL } from "./Triangle/triangle";
 import type { AssetProps } from "./components/useAssets";
 import { Texture } from "./components/Texture";
 import { workletDeviceStress } from "./components/workletDeviceStress";
+import { workletSerialization } from "./components/workletSerialization";
 
 export const CI = process.env.CI === "true";
 
 const { width } = Dimensions.get("window");
 const presentationFormat = navigator.gpu.getPreferredCanvasFormat();
+const PROBE_SIZE = 64;
+const QUADRANT = PROBE_SIZE / 2;
 
 export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
   const [texture, setTexture] = useState<GPUTexture | null>(null);
   const [adapter, setAdapter] = useState<GPUAdapter | null>(null);
   const [device, setDevice] = useState<GPUDevice | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
+  // A fixed native view the drawElementImageToTexture spec snapshots: four
+  // 32x32pt solid quadrants (red, lime, blue, white), 64x64pt in total.
+  const probeRef = useRef<React.ComponentRef<typeof View>>(null);
+  const canvasRef = useCanvasRef();
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -28,10 +61,10 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
         if (!a) {
           throw new Error("No appropriate GPUAdapter found.");
         }
-        // "rnwebgpu/native-texture" is enabled by default whenever the adapter
+        // Native frame import is enabled by default whenever the adapter
         // supports it, so the shared-texture / importExternalTexture specs get
-        // the capability without requesting it here. Specs that need it still
-        // gate on device.features.has(...) and skip where it is unavailable.
+        // the capability without requesting it here; they skip where the
+        // adapter has no shared texture memory.
         const d = await a.requestDevice();
         if (!d) {
           throw new Error("No appropriate GPUDevice found.");
@@ -54,11 +87,23 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
     };
   }, []);
   const [client, hostname] = useClient();
+  // Without a device, answer every call with the setup error right away. The
+  // host would otherwise wait out its 30 s call timeout on every single test,
+  // turning one failure into an hour-long run.
+  useEffect(() => {
+    if (client !== null && setupError !== null) {
+      return serve(client, {
+        eval: () => {
+          throw new Error(`device setup failed: ${setupError}`);
+        },
+      });
+    }
+    return;
+  }, [client, setupError]);
   useEffect(() => {
     if (client !== null && adapter !== null && device !== null) {
-      client.onmessage = (e) => {
-        const tree = JSON.parse(e.data);
-        if (tree.code) {
+      return serve(client, {
+        eval: async (params: { code: string; ctx: object }) => {
           const canvas = new GPUOffscreenCanvas(1024, 1024);
           const ctx = canvas.getContext("webgpu")!;
           ctx.configure({
@@ -66,72 +111,71 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
             format: presentationFormat,
             alphaMode: "premultiplied",
           });
-          const runEval = () =>
-            eval(
-              `(function Main() {
-              return (${tree.code})(this.ctx);
+          const result = eval(
+            `(function Main() {
+              return (${params.code})(this.ctx);
             })`,
-            ).call({
-              ctx: {
-                gpu: navigator.gpu,
-                device,
-                urls: {
-                  fTexture: Image.resolveAssetSource(require("./assets/f.png"))
-                    .uri,
-                },
-                assets: {
-                  cubeVertexArray,
-                  di3D,
-                  saturn,
-                  moon,
-                },
-                shaders: {
-                  triangleVertWGSL,
-                  redFragWGSL,
-                },
-                ctx,
-                canvas: ctx.canvas,
-                workletDeviceStress,
-                mat4,
-                vec3,
-                mat3,
-                ...tree.ctx,
+          ).call({
+            ctx: {
+              gpu: navigator.gpu,
+              device,
+              urls: {
+                fTexture: Image.resolveAssetSource(require("./assets/f.png"))!
+                  .uri,
               },
-            });
-          const onError = (error: unknown) => {
-            // Report a thrown error back to the host so the matching test can
-            // `.rejects` instead of hanging, and so the throw is not surfaced
-            // as an unhandled rejection (which logs console.error and could
-            // break the socket for subsequent tests).
-            const message =
-              error instanceof Error ? error.message : String(error);
-            client.send(JSON.stringify({ $$error: message }));
-          };
-          try {
-            const result = runEval();
-            if (result instanceof Promise) {
-              result
-                .then((r) => {
-                  if (r.data && r.width && r.height) {
-                    setTexture(ctx.getCurrentTexture());
-                  }
-                  client.send(JSON.stringify(r));
-                })
-                .catch(onError);
-            } else {
-              client.send(JSON.stringify(result));
+              assets: {
+                cubeVertexArray,
+                di3D,
+                saturn,
+                moon,
+              },
+              shaders: {
+                triangleVertWGSL,
+                redFragWGSL,
+              },
+              ctx,
+              canvas: ctx.canvas,
+              views: {
+                canvas: canvasRef.current,
+                probe: findNodeHandle(probeRef.current),
+                probeSize: PROBE_SIZE,
+                pixelRatio: PixelRatio.get(),
+              },
+              workletDeviceStress,
+              workletSerialization,
+              // TODO: Restore Skia interop after SDK-based Dawn preparation is
+              // supported there. Returning null skips ImportDevice.spec.ts.
+              // importSkiaDevice: () =>
+              //   Skia.gpu.isAvailable
+              //     ? importDevice(Skia.getNativeDevice())
+              //     : null,
+              importSkiaDevice: () => null,
+              exportedFlags: {
+                GPUBufferUsage: exportedBufferUsage,
+                GPUColorWrite: exportedColorWrite,
+                GPUMapMode: exportedMapMode,
+                GPUShaderStage: exportedShaderStage,
+                GPUTextureUsage: exportedTextureUsage,
+              },
+              mat4,
+              vec3,
+              mat3,
+              ...params.ctx,
+            },
+          });
+          if (result instanceof Promise) {
+            const r = await result;
+            if (r?.data && r.width && r.height) {
+              setTexture(ctx.getCurrentTexture());
             }
-          } catch (error) {
-            onError(error);
+            return r;
           }
-        }
-      };
-      return () => {
-        client.close();
-      };
+          return result;
+        },
+      });
     }
     return;
-  }, [adapter, client, device, di3D, moon, saturn]);
+  }, [adapter, canvasRef, client, device, di3D, moon, saturn]);
   if (setupError) {
     return (
       <View style={{ flex: 1, padding: 16, backgroundColor: "white" }}>
@@ -155,6 +199,43 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
           ? `⚪️ Connecting to ${hostname}. Use yarn e2e to run tests.`
           : "🟢 Waiting for the server to send tests"}
       </Text>
+      <View
+        ref={probeRef}
+        collapsable={false}
+        style={{
+          width: PROBE_SIZE,
+          height: PROBE_SIZE,
+          flexDirection: "row",
+          flexWrap: "wrap",
+        }}
+      >
+        <View
+          style={{ width: QUADRANT, height: QUADRANT, backgroundColor: "red" }}
+        />
+        <View
+          style={{ width: QUADRANT, height: QUADRANT, backgroundColor: "lime" }}
+        />
+        <View
+          style={{ width: QUADRANT, height: QUADRANT, backgroundColor: "blue" }}
+        />
+        <View
+          style={{
+            width: QUADRANT,
+            height: QUADRANT,
+            backgroundColor: "white",
+          }}
+        />
+      </View>
+      <Canvas
+        ref={canvasRef}
+        style={{
+          position: "absolute",
+          right: 0,
+          top: 0,
+          width: 16,
+          height: 16,
+        }}
+      />
       <Texture
         texture={texture}
         device={device}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 
 #include "NativeObject.h"
 
@@ -22,6 +23,21 @@ public:
   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
     installGetter(runtime, prototype, "__brand", &GPUError::getBrand);
     installGetter(runtime, prototype, "message", &GPUError::getMessage);
+  }
+
+  // GPUValidationError, GPUOutOfMemoryError and GPUInternalError extend
+  // GPUError in the spec: chain their prototype to GPUError.prototype so
+  // `error instanceof GPUError` holds.
+  static void inheritPrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
+    installPrototype(runtime);
+    auto *parent = getCachedPrototype(runtime);
+    if (parent == nullptr) {
+      return;
+    }
+    auto objectCtor = runtime.global().getPropertyAsObject(runtime, "Object");
+    auto setPrototypeOf =
+        objectCtor.getPropertyAsFunction(runtime, "setPrototypeOf");
+    setPrototypeOf.call(runtime, prototype, *parent);
   }
 
 protected:

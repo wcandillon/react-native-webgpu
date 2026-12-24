@@ -1,13 +1,10 @@
 #pragma once
 
-#include <array>
 #include <memory>
 #include <string>
 #include <utility>
-#include <vector>
 
-#include "Unions.h"
-
+#include "NativeFrameImport.h"
 #include "NativeObject.h"
 #include "VideoFrame.h"
 
@@ -23,27 +20,26 @@ class GPUExternalTexture : public NativeObject<GPUExternalTexture> {
 public:
   static constexpr const char *CLASS_NAME = "GPUExternalTexture";
 
-  // Import a VideoFrame (via descriptor.source) as a GPUExternalTexture on
-  // `device`: imports the native surface as SharedTextureMemory, begins access,
-  // and wraps the resulting wgpu::ExternalTexture together with the resources
-  // whose lifetime it owns. The matching EndAccess runs in destroy() / the
-  // destructor. Defined in GPUExternalTexture.cpp.
+  // importExternalTexture(): imports the frame of descriptor.source as shared
+  // texture memory, begins an access to it, and wraps the wgpu::ExternalTexture
+  // that samples it together with the import it owns. The matching EndAccess
+  // runs in destroy() / the destructor. Defined in GPUExternalTexture.cpp.
   static std::shared_ptr<GPUExternalTexture>
   Create(wgpu::Device device,
          std::shared_ptr<GPUExternalTextureDescriptor> descriptor);
 
-  // Construct from an already-built wgpu::ExternalTexture plus the underlying
-  // shared-memory resources we need to keep alive. The wrapper takes ownership
-  // of the SharedTextureMemory + Texture and calls EndAccess on destruction so
-  // the producer (e.g. AVPlayer) can reclaim the IOSurface.
+  // `memory` and `texture` are the import this external texture owns:
+  // destroy() ends their access and releases them, so the producer (e.g. an
+  // AVPlayer) can reclaim the surface. An external texture over a texture of
+  // a GPUSharedTextureMemory passes null for both: the caller owns the import
+  // and brackets each use with the memory's beginAccess() / endAccess(), so
+  // destroy() here only releases the external texture.
   GPUExternalTexture(wgpu::ExternalTexture instance,
                      wgpu::SharedTextureMemory memory, wgpu::Texture texture,
-                     std::shared_ptr<VideoFrame> source, std::string label,
-                     std::array<float, 12> yuvToRgbMatrix)
+                     std::shared_ptr<VideoFrame> source, std::string label)
       : NativeObject(CLASS_NAME), _instance(std::move(instance)),
         _memory(std::move(memory)), _texture(std::move(texture)),
-        _source(std::move(source)), _label(std::move(label)),
-        _yuvToRgbMatrix(yuvToRgbMatrix) {}
+        _source(std::move(source)), _label(std::move(label)) {}
 
   ~GPUExternalTexture() override { destroy(); }
 
@@ -58,31 +54,33 @@ public:
   // destroy() the producer's surface (e.g. an AVPlayer IOSurface) stays claimed
   // until GC runs. EndAccess is the designed post-submit call: Dawn keeps the
   // texture alive for in-flight GPU work via the fences it returns.
+  // Destroying the texture and the external texture is what actually frees
+  // the import: the ExternalTexture's views keep the imported VkImage /
+  // IOSurface texture alive until the object itself is destroyed, which
+  // otherwise only happens once the JS wrapper (and any bind group that
+  // sampled it) is garbage-collected.
   void destroy() {
     if (_memory && _texture) {
-      wgpu::SharedTextureMemoryEndAccessState state{};
-      (void)_memory.EndAccess(_texture, &state);
+      native_frame::endAccess(_memory, _texture);
+    }
+    if (_texture) {
+      _texture.Destroy();
+    }
+    if (_instance) {
+      _instance.Destroy();
     }
     _texture = nullptr;
     _memory = nullptr;
+    _instance = nullptr;
+    _source = nullptr;
   }
 
   std::string getLabel() { return _label; }
   void setLabel(const std::string &label) {
     _label = label;
-    _instance.SetLabel(_label.c_str());
-  }
-
-  // Non-spec extension. A 3x4 row-major matrix mapping the *sampled* texel
-  // [c.r, c.g, c.b, 1] to gamma-encoded R'G'B'. When Dawn's sampler already
-  // produces RGB (Apple's biplanar path, RGBA surfaces), this is the identity
-  // passthrough; on the Android opaque-YCbCr path the sample comes back as raw
-  // [Y, Cb, Cr] (Dawn hard-codes an RGB_IDENTITY Vulkan conversion, see
-  // crbug.com/497675620) and this matrix is derived from the driver's
-  // suggested YCbCr model + range for the buffer. Shaders can therefore apply
-  // it unconditionally after textureSampleBaseClampToEdge.
-  std::vector<double> getYuvToRgbMatrix() {
-    return std::vector<double>(_yuvToRgbMatrix.begin(), _yuvToRgbMatrix.end());
+    if (_instance) {
+      _instance.SetLabel(_label.c_str());
+    }
   }
 
   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
@@ -90,8 +88,6 @@ public:
     installGetterSetter(runtime, prototype, "label",
                         &GPUExternalTexture::getLabel,
                         &GPUExternalTexture::setLabel);
-    installGetter(runtime, prototype, "yuvToRgbMatrix",
-                  &GPUExternalTexture::getYuvToRgbMatrix);
     installMethod(runtime, prototype, "destroy", &GPUExternalTexture::destroy);
   }
 
@@ -103,7 +99,6 @@ private:
   wgpu::Texture _texture;
   std::shared_ptr<VideoFrame> _source;
   std::string _label;
-  std::array<float, 12> _yuvToRgbMatrix;
 };
 
 } // namespace rnwgpu

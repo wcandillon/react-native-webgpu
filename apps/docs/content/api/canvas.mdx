@@ -1,221 +1,132 @@
 ---
 title: Canvas
-description: Rendering pixels on-screen
+description: The Canvas component, its props and its Android rendering options.
 ---
 
-`Canvas` follows the semantics of the Web [`<canvas>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/canvas) element as closely as we can: call `getContext("webgpu")` to get the `GPUCanvasContext`, read its size synchronously, manage pixel density the same way, and resize through the same `clientWidth` / `clientHeight` model, so browser WebGPU code largely carries over. Where a platform forces a difference we re-surface it rather than hide it. The primary example is frame presentation: on the Web the browser swaps the rendered frame automatically, but on React Native you call [`present()`](#presenting-frames) yourself after submitting your commands. Compositing a transparent canvas over native views on Android (see [Transparent compositing](#transparent-compositing)) is another.
+`Canvas` follows the semantics of the Web [`<canvas>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/canvas) element: `getContext("webgpu")` returns the `GPUCanvasContext`, and the size, pixel density and resize model are the same, so browser WebGPU code largely carries over.
+The main difference is that you call [`present()`](#presenting-frames) yourself after submitting your commands.
+The [Canvas guide](/docs/getting-started/canvas) walks through a complete example.
 
 ## Props
 
 | Prop | Type | Description |
 | ---- | ---- | ----------- |
-| `opaque` | `boolean` | Defaults to `true`. `false` alpha-composites the canvas over the views behind it (Android and web; iOS uses `alphaMode` alone) |
-| `android` | `AndroidCanvasProps` | Android-only rendering options: `surfaceType` and `zOrderOnTop`. Ignored on iOS and web |
+| `android` | `AndroidCanvasProps` | Android-only rendering options: the native view behind the canvas (`backingView`) and its options (`opaque`, `zOrderOnTop`, `zOrderMediaOverlay`), see [Android rendering options](#android-rendering-options). Ignored on iOS and web |
+| `colorSpace` | `PredefinedColorSpace` | `"srgb"` (the default) or `"display-p3"`, as in `configure()`. Read when the canvas mounts on iOS and macOS, see [Color space and HDR](#color-space-and-hdr). Ignored on Android and web |
+| `toneMapping` | `GPUCanvasToneMapping` | `{ mode: "standard" }` (the default) or `{ mode: "extended" }`, as in `configure()`. Read when the canvas mounts on iOS and macOS, see [Color space and HDR](#color-space-and-hdr). Ignored on Android and web |
 | `...ViewProps` | `ViewProps` | All standard React Native View props (`style`, `onLayout`, etc.) |
 
 ## Usage
 
-Minimal on-screen rendering loop:
-
 ```tsx twoslash
-import { useEffect, useRef } from "react";
-import { PixelRatio, StyleSheet, View } from "react-native";
-import { Canvas, useDevice, type CanvasRef } from "react-native-webgpu";
+import { useRef } from "react";
+import { Canvas, type CanvasRef } from "react-native-webgpu";
+// ---cut---
+const ref = useRef<CanvasRef>(null);
 
-const triangleVertWGSL = `
-@vertex fn main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  var pos = array<vec2f, 3>(vec2(0, 0.5), vec2(-0.5, -0.5), vec2(0.5, -0.5));
-  return vec4f(pos[i], 0.0, 1.0);
-}`;
-
-const redFragWGSL = `@fragment fn main() -> @location(0) vec4f {
-  return vec4(1.0, 0.0, 0.0, 1.0);
-}`;
-
-export function TriangleScene() {
-  const ref = useRef<CanvasRef>(null);
-  const { device } = useDevice();
-
-  useEffect(() => {
-    if (!device) return;
-
-    let cancelled = false;
-    let animationFrameId = 0;
-
-    const start = () => {
-      const context = ref.current?.getContext("webgpu");
-      if (!context || cancelled) {
-        animationFrameId = requestAnimationFrame(start);
-        return;
-      }
-
-      const canvas = context.canvas as HTMLCanvasElement;
-      if (canvas.clientWidth === 0 || canvas.clientHeight === 0) {
-        animationFrameId = requestAnimationFrame(start);
-        return;
-      }
-
-      const format = navigator.gpu.getPreferredCanvasFormat();
-      canvas.width = canvas.clientWidth * PixelRatio.get();
-      canvas.height = canvas.clientHeight * PixelRatio.get();
-      context.configure({ device, format, alphaMode: "premultiplied" });
-
-      const pipeline = device.createRenderPipeline({
-        layout: "auto",
-        vertex: {
-          module: device.createShaderModule({ code: triangleVertWGSL }),
-          entryPoint: "main",
-        },
-        fragment: {
-          module: device.createShaderModule({ code: redFragWGSL }),
-          entryPoint: "main",
-          targets: [{ format }],
-        },
-        primitive: { topology: "triangle-list" },
-      });
-
-      const render = () => {
-        if (cancelled) return;
-
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({
-          colorAttachments: [{
-            view: context.getCurrentTexture().createView(),
-            clearValue: [0, 0, 0, 0],
-            loadOp: "clear",
-            storeOp: "store",
-          }],
-        });
-        pass.setPipeline(pipeline);
-        pass.draw(3);
-        pass.end();
-
-        device.queue.submit([encoder.finish()]);
-        context.present();
-        animationFrameId = requestAnimationFrame(render);
-      };
-
-      animationFrameId = requestAnimationFrame(render);
-    };
-
-    animationFrameId = requestAnimationFrame(start);
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(animationFrameId);
-    };
-  }, [device]);
-
-  return (
-    <View style={{ flex: 1 }}>
-      <View style={{ flex: 1, backgroundColor: "#3498db" }} />
-      <Canvas ref={ref} style={StyleSheet.absoluteFill} opaque={false} />
-    </View>
-  );
-}
+// Once laid out: ref.current.getContext("webgpu")
+<Canvas ref={ref} style={{ flex: 1 }} />;
 ```
-
-Steps in order:
-
-1. Mount `<Canvas ref={ref} />` and wait for layout (non-zero `clientWidth` / `clientHeight`).
-2. Request a device with [`useDevice`](/docs/getting-started/react-api#usedevice) or [`GPUDeviceProvider`](/api/gpu-device-provider).
-3. Call `ref.current.getContext("webgpu")` and `context.configure({ device, format, alphaMode })`.
-4. Each frame: encode passes → `device.queue.submit()` → **`context.present()`**.
-
-See [Canvas](/docs/getting-started/canvas) for the frame loop and [Learn WebGPU](/docs/getting-started/learn-webgpu) for a step-by-step walkthrough.
 
 ## Presenting frames
 
-On the Web, the browser swaps your rendered frame to the screen automatically when you submit GPU commands. In React Native there is no automatic swap: presentation is a manual step. After you submit your commands to the queue, call `present()` on the context to display the frame.
+Call `context.present()` after every `device.queue.submit()` to display the frame. It is not part of the WebGPU spec, runs synchronously on the calling thread, and works the same on the main JS runtime, the UI thread and worklet runtimes. See [Frame presentations](/docs/getting-started/canvas#frame-presentations).
+
+## Canvas statistics
+
+`ref.current.getStats()` returns a synchronous `CanvasStats` snapshot. You can read it before calling `getContext()` and while a worklet renders. Reads leave the canvas and its counters unchanged. Resizing, reconfiguring or replacing the native surface keeps the counters. Remounting the canvas starts a new set.
+
+For example, take two readings from the same canvas to measure its presentation rate over an interval.
 
 ```tsx twoslash
-import type { RNCanvasContext } from "react-native-webgpu";
-declare const device: GPUDevice;
-declare const encoder: GPUCommandEncoder;
-declare const context: RNCanvasContext;
+import type { CanvasRef, CanvasStats } from "react-native-webgpu";
+declare const canvas: CanvasRef;
+declare const previous: CanvasStats;
 // ---cut---
-device.queue.submit([encoder.finish()]);
-context.present(); // React Native only
+const current = canvas.getStats();
+const elapsed = current.timestamp - previous.timestamp;
+if (previous.frames && current.frames && elapsed > 0) {
+  const count = current.frames.presented - previous.frames.presented;
+  console.log("Presents per second", (1000 * count) / elapsed);
+}
 ```
 
-`present()` is a React Native only method (it is not part of the Web WebGPU spec). It runs **synchronously** on the calling thread, so the frame is presented from whichever thread did the rendering. This works the same on every runtime: the main JS runtime, the UI thread, and dedicated worklet runtimes (`createWorkletRuntime` / `runOnRuntime`, or a Vision Camera frame processor).
+`timestamp` is the monotonic time of the read in milliseconds. On native, `frames` contains the following measurements.
 
-Always call `present()` after `submit()`, never before. See [Frame presentations](/docs/getting-started/canvas#frame-presentations) for the full frame loop and [Native APIs](/docs/getting-started/native-api#threading-model) for threading details.
+| Field | Meaning |
+| --- | --- |
+| `timeToFirstFrame` | Milliseconds from the first native surface attachment or context request, whichever comes first, to the first successful presentation. `null` until then. |
+| `presented` | Frames Dawn accepted for presentation to the window. This includes the latest offscreen frame if the library copies and presents it when a surface attaches. |
+| `acquired` | Drawing buffers handed to the renderer. Repeated calls to `getCurrentTexture()` that return the cached texture count once. |
+| `offscreenAcquisitions` | Acquisitions that returned a fallback texture because the window was absent or unavailable. |
+| `acquireFailures` | The subset of offscreen acquisitions where an attempt to acquire from the window failed, including any retry. |
+| `presentFailures` | Frame presentations for which Dawn returned an error. Calling `present()` without a drawable has no effect on this count. |
+| `totalAcquisitionTime` | Cumulative CPU time in milliseconds acquiring drawing buffers, including retries and fallback. |
+| `totalPresentationTime` | Cumulative CPU time in milliseconds attempting native presentation, including the wait for Metal to schedule commands. |
+
+These timings measure CPU work and waits. A successful presentation cannot confirm GPU completion or which pixels reached the display. If `acquired` keeps rising while `presented` stays at zero, check `offscreenAcquisitions` and `surface?.attached` to see whether the renderer has a window to draw into.
+
+`surface` is `null` until configured and after `unconfigure()`. It reports the current drawing buffer's `pixelWidth`, `pixelHeight`, `format` and `bytesPerBuffer`. The byte count covers one tightly packed color buffer, excluding padding, additional swapchain buffers and other textures. See [getGpuMemory](/api/gpu-device-extensions#getgpumemory) for device-wide estimates. `attached` indicates whether the canvas has an active window surface.
+
+On web, the browser handles presentation, so `frames` is `null`. A mounted canvas reports `attached: true` when configured. If the browser lacks `getConfiguration()`, `surface` is also `null`.
 
 ## Pixel density
 
-Just like on the Web, a canvas has two independent sizes:
+`clientWidth` / `clientHeight` are the layout size in points, `width` / `height` the drawing-buffer size in pixels, which is not scaled to the pixel ratio by default. See [Pixel density](/docs/getting-started/canvas#pixel-density).
 
-- `clientWidth` / `clientHeight` are the on-screen (layout) size in logical points. They follow the view's layout and update automatically when it resizes.
-- `width` / `height` are the drawing-buffer size in physical pixels. This is the resolution WebGPU actually renders at.
+## Transparency
 
-The drawing buffer is **not** scaled to the device pixel ratio by default, exactly as on the Web. To render crisply on high-density screens, set the buffer size to the layout size multiplied by the pixel ratio. `PixelRatio.get()` is the React Native equivalent of `window.devicePixelRatio`.
+`alphaMode: "premultiplied"` and a clear alpha of `0` show the views behind the canvas on iOS and the web. On Android, `alphaMode` is ignored: the backing view decides (see [Android rendering options](#android-rendering-options)). See [Transparency](/docs/getting-started/canvas#transparency).
 
-```tsx twoslash
-import { PixelRatio } from "react-native";
-import type { RNCanvasContext } from "react-native-webgpu";
-declare const context: RNCanvasContext;
-// ---cut---
-const canvas = context.canvas as HTMLCanvasElement;
-canvas.width = canvas.clientWidth * PixelRatio.get();
-canvas.height = canvas.clientHeight * PixelRatio.get();
-```
+## Color space and HDR
 
-Because `clientWidth` / `clientHeight` track layout, recompute the buffer size whenever they change (for example on rotation or a resize). See [Pixel density](/docs/getting-started/canvas#pixel-density) for a resize-aware render loop.
+The `colorSpace` and `toneMapping` props are read when the canvas mounts on iOS and macOS: pass the same values as to `configure()`. A change on a mounted canvas is ignored, with a warning in development; remount the canvas with a new `key` to change them. Android ignores both for now. See [Color space](/docs/getting-started/canvas#color-space) and [HDR](/docs/getting-started/canvas#hdr).
 
-## Transparent compositing
+## Android rendering options
 
-To render the canvas over the React Native views beneath it, you control transparency from two places, and you normally set both:
-
-- **`opaque={false}`** on `<Canvas>` makes the underlying native surface translucent so the views behind it show through.
-- **`alphaMode: "premultiplied"`** on `context.configure`, together with a clear color whose alpha is `0`, makes WebGPU produce a transparent frame.
-
-```tsx
-<Canvas ref={ref} style={StyleSheet.absoluteFill} opaque={false} />
-```
-
-The [Usage](#usage) example above wires up both: `opaque={false}`, `alphaMode: "premultiplied"`, and a `clearValue` of `[0, 0, 0, 0]`.
-
-**Platform note:** on Android the `alphaMode` passed to `configure()` is ignored, so the Android backing view controls surface transparency and `opaque` is what selects it. On iOS `alphaMode` alone controls it and `opaque` is ignored. Setting `opaque={false}` together with `alphaMode: "premultiplied"` and an alpha-`0` clear color gives you the same result on both platforms.
-
-### Android rendering options
-
-The `android` prop groups the settings that only exist on Android. Both are
-optional and it is ignored on iOS and web.
+On Android, `Canvas` can be backed by one of two native views, with different trade-offs between speed and how well the canvas composites with the views around it. The `android` prop names it, along with its options; it is ignored on iOS and web.
 
 | Option | Type | Effect |
 | --- | --- | --- |
-| `surfaceType` | `"SurfaceView" \| "TextureView"` | Backing view. Defaults to `SurfaceView` when `opaque` and `TextureView` otherwise |
-| `zOrderOnTop` | `boolean` | SurfaceView only: `setZOrderOnTop`, composites above every React Native view in the window. Defaults to `false` |
+| `backingView` | `"TextureView" \| "SurfaceView"` | The native view behind the canvas. Defaults to `TextureView` |
+| `opaque` | `boolean` | Declares that the canvas covers every pixel of its bounds, so it is composited without blending. Defaults to `false` on a `TextureView` and to `true` on a `SurfaceView`. Applied in place |
+| `zOrderOnTop` | `boolean` | `SurfaceView` only: draws the canvas above every React Native view in the window. Defaults to `false` |
+| `zOrderMediaOverlay` | `boolean` | `SurfaceView` only: draws the canvas above the other `SurfaceView`s below the window (video players, other canvases). Defaults to `false`; `zOrderOnTop` takes precedence |
 
-`opaque` applies to whichever view is selected: on a `SurfaceView` it picks
-`PixelFormat.OPAQUE` or `PixelFormat.TRANSLUCENT`, on a `TextureView` it calls
-`setOpaque`. Changing `opaque` at runtime updates the view in place; changing
-`surfaceType` or `zOrderOnTop` replaces the backing view.
+| | `TextureView` | `SurfaceView` |
+| --- | --- | --- |
+| Minimum Android | 8 (API 26) | 8 (API 26) |
+| Behaves like a regular view | yes | no |
+| Latency | higher | lower |
+| Opaque by default | no | yes |
+| Status | default | opt-in |
 
-The default pairing is the only one that composites correctly in React Native
-stacking order without further flags: an opaque `SurfaceView` is the fastest
-path, and a non-opaque `TextureView` blends with the views around it (at the
-cost of an extra texture composition pass). Pick a view explicitly when you
-need the other trade-off:
+**`TextureView`** is the default: a regular view, so transforms, clipping, alpha and z-order all apply, and the canvas can be composited over other React Native views. The cost is an extra copy, typically a frame of latency, and occasional stalls during some view animations. On Android 10 it always blends, whatever `opaque` says.
+
+**`SurfaceView`** is the fastest option. It is not regular view content, though: parent transforms, clipping, rounded corners and z-ordering with sibling views do not apply to it. Use it for a canvas that is a plain rectangle: a full-screen scene or a game. It is opaque unless asked otherwise: a translucent `SurfaceView` blends against the window background (usually black) instead of the React Native views beneath it, which are punched out. Pair it with `zOrderOnTop` to composite over React Native content, and note that `zOrderOnTop` draws above all React Native views in the window, including navigation screens, regardless of `zIndex`.
+
+The backing view is created when the canvas mounts and kept while it is mounted. `opaque` applies in place, and so do the z-order options on Android 11 and later; a change of `backingView` is ignored, with a warning in development. To switch backing views, remount the canvas with a `key`. The remount leaves the canvas off screen for a frame or two, showing what is behind it, or black, until the new view draws its first frame: the old view leaves and the new one arrives in different window frames.
+
+```tsx
+// The backing view is chosen at mount: a canvas that switches it remounts
+<Canvas key={backingView} android={{ backingView }} />
+```
+
+Some combinations for other trade-offs:
 
 ```tsx
 // Opaque TextureView: stays in stacking order, e.g. inside a ScrollView
-<Canvas android={{ surfaceType: "TextureView" }} />
+<Canvas android={{ opaque: true }} />
 
-// Translucent SurfaceView above every React Native view, no composition pass
-<Canvas opaque={false} android={{ surfaceType: "SurfaceView", zOrderOnTop: true }} />
+// Full-screen scene on a SurfaceView: no composition pass
+<Canvas android={{ backingView: "SurfaceView" }} />
+
+// Translucent SurfaceView above every React Native view
+<Canvas android={{ backingView: "SurfaceView", opaque: false, zOrderOnTop: true }} />
 ```
-
-A non-opaque `SurfaceView` without `zOrderOnTop` sits below the app window, so
-its alpha blends against the window background (usually black) and the React
-Native views beneath it are punched out. Pair it with `zOrderOnTop` to
-composite over React Native content, or use `TextureView`. `zOrderOnTop` draws
-above all React Native views in the window, including navigation screens,
-regardless of `zIndex`.
 
 ## See also
 
-- [GPUDeviceProvider](/api/gpu-device-provider) - share one device across components
-- [Canvas](/docs/getting-started/canvas) - the rendering surface and frame loop
-- [Learn WebGPU](/docs/getting-started/learn-webgpu) - tutorials for the low-level API
+- [Canvas guide](/docs/getting-started/canvas): a complete example, the frame loop, pixel density and transparency
+- [GPUDeviceProvider](/api/gpu-device-provider): share one device across components
+- [Learn WebGPU](/docs/getting-started/learn-webgpu): tutorials for the low-level API

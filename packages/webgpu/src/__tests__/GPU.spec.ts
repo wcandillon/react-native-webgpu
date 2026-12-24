@@ -52,6 +52,55 @@ describe("Adapter", () => {
     });
     expect(result).toBe(true);
   });
+  // A compatibility device lacks this feature, whatever the GPU can do.
+  it("requestAdapter featureLevel", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const hasCore = (options?: GPURequestAdapterOptions) =>
+        gpu.requestAdapter(options).then((adapter) =>
+          adapter!.requestDevice().then((device) => {
+            const core = device.features.has("core-features-and-limits");
+            device.destroy();
+            return core;
+          }),
+        );
+      return Promise.all([
+        hasCore(),
+        hasCore({ featureLevel: "core" }),
+        hasCore({ featureLevel: "compatibility" }),
+      ]);
+    });
+    expect(result).toEqual([true, true, false]);
+  });
+  it("requests a core device from a compatibility adapter when supported", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const core = "core-features-and-limits";
+      return gpu
+        .requestAdapter({ featureLevel: "compatibility" })
+        .then((adapter) => {
+          if (!adapter) {
+            throw new Error("No compatibility adapter");
+          }
+          const supportsCore = adapter.features.has(core);
+          return adapter
+            .requestDevice({ requiredFeatures: supportsCore ? [core] : [] })
+            .then((device) => {
+              const hasCore = device.features.has(core);
+              device.destroy();
+              return { supportsCore, hasCore };
+            });
+        });
+    });
+    // The test harness already created a core device on this GPU.
+    expect(result).toEqual({ supportsCore: true, hasCore: true });
+  });
+  it("requestAdapter with an unknown featureLevel", async () => {
+    const result = await client.eval(({ gpu }) => {
+      return gpu
+        .requestAdapter({ featureLevel: "foobar" })
+        .then((adapter) => adapter === null);
+    });
+    expect(result).toBe(true);
+  });
   it("requestAdapter (6)", async () => {
     const result = await client.eval(({ gpu }) => {
       return gpu.requestAdapter().then((adapter) => {
@@ -74,11 +123,54 @@ describe("Adapter", () => {
   });
   it("isFallback", async () => {
     const result = await client.eval(({ gpu }) => {
-      return gpu
-        .requestAdapter()
-        .then((adapter) => adapter && adapter.info.isFallbackAdapter);
+      return gpu.requestAdapter().then((adapter) =>
+        adapter
+          ? {
+              isFallbackAdapter: adapter.info.isFallbackAdapter,
+              architecture: adapter.info.architecture,
+              description: adapter.info.description,
+            }
+          : null,
+      );
     });
-    expect(result).toBe(false);
+    expect(result).not.toBeNull();
+    // A software rasterizer (SwiftShader on the Android emulator in CI) is the
+    // one legitimate fallback adapter; every hardware adapter must report false.
+    const software = /swiftshader|llvmpipe|lavapipe/i.test(
+      `${result!.architecture} ${result!.description}`,
+    );
+    expect(result!.isFallbackAdapter).toBe(software);
+  });
+  it("device.adapterInfo", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const describe = (info: GPUAdapterInfo | undefined) =>
+        info === undefined
+          ? null
+          : {
+              vendor: info.vendor,
+              architecture: info.architecture,
+              device: info.device,
+              description: info.description,
+              isFallbackAdapter: info.isFallbackAdapter,
+            };
+      return gpu.requestAdapter().then((adapter) => {
+        if (adapter === null) {
+          return null;
+        }
+        return adapter.requestDevice().then((device) => {
+          const infos = {
+            adapter: describe(adapter.info),
+            device: describe(device.adapterInfo),
+          };
+          device.destroy();
+          return infos;
+        });
+      });
+    });
+    if (result === null) {
+      throw new Error("no adapter");
+    }
+    expect(result.device).toEqual(result.adapter);
   });
   it("features", async () => {
     const result = await client.eval(({ gpu }) => {
@@ -120,24 +212,43 @@ describe("Adapter", () => {
     expect(result).toBe(true);
   });
   it("request device faulty input", async () => {
+    // The faulty part is the nested requiredFeatures array; the limits only
+    // need to be ones this adapter can grant, so clamp them to its own
+    // (SwiftShader on the CI emulator caps compute workgroups at 256).
     const result = await client.eval(({ gpu }) => {
-      return gpu.requestAdapter().then((adapter) =>
-        adapter!
+      return gpu.requestAdapter().then((adapter) => {
+        const { limits } = adapter!;
+        return adapter!
           .requestDevice({
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
             // @ts-expect-error
             requiredFeatures: [["bgra8unorm-storage"]],
             requiredLimits: {
-              maxComputeWorkgroupStorageSize: 16352,
-              maxComputeWorkgroupsPerDimension: 65535,
-              maxStorageBufferBindingSize: 268435456,
-              maxBufferSize: 268435456,
-              maxComputeWorkgroupSizeX: 512,
-              maxComputeInvocationsPerWorkgroup: 512,
+              maxComputeWorkgroupStorageSize: Math.min(
+                16352,
+                limits.maxComputeWorkgroupStorageSize,
+              ),
+              maxComputeWorkgroupsPerDimension: Math.min(
+                65535,
+                limits.maxComputeWorkgroupsPerDimension,
+              ),
+              maxStorageBufferBindingSize: Math.min(
+                268435456,
+                limits.maxStorageBufferBindingSize,
+              ),
+              maxBufferSize: Math.min(268435456, limits.maxBufferSize),
+              maxComputeWorkgroupSizeX: Math.min(
+                512,
+                limits.maxComputeWorkgroupSizeX,
+              ),
+              maxComputeInvocationsPerWorkgroup: Math.min(
+                512,
+                limits.maxComputeInvocationsPerWorkgroup,
+              ),
             },
           })
-          .then((device) => !!device),
-      );
+          .then((device) => !!device);
+      });
     });
     expect(result).toBe(true);
   });

@@ -1,10 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { PixelRatio, StyleSheet, Text, View } from "react-native";
-import {
-  Gesture,
-  GestureDetector,
-  RectButton,
-} from "react-native-gesture-handler";
+import { PixelRatio, Pressable, StyleSheet, Text, View } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -37,7 +33,8 @@ fn fragmentMain() -> @location(0) vec4f {
 `;
 
 const renderMarker = (
-  running: SharedValue<boolean>,
+  currentLoop: SharedValue<number>,
+  loop: number,
   x: SharedValue<number>,
   y: SharedValue<number>,
   device: GPUDevice,
@@ -70,7 +67,7 @@ const renderMarker = (
   const markerSize = 44 * pixelRatio;
 
   const frame = () => {
-    if (!running.value) {
+    if (currentLoop.value !== loop) {
       return;
     }
 
@@ -100,11 +97,10 @@ const renderMarker = (
     device.queue.submit([commandEncoder.finish()]);
     context.present();
 
-    if (running.value) {
-      requestAnimationFrame(frame);
-    }
+    requestAnimationFrame(frame);
   };
 
+  currentLoop.value = loop;
   frame();
 };
 
@@ -117,7 +113,10 @@ interface PresentModeCanvasProps {
 
 const PresentModeCanvas = ({ device, mode, x, y }: PresentModeCanvasProps) => {
   const ref = useRef<CanvasRef>(null);
-  const running = useSharedValue(true);
+  // The loop allowed to render. Every effect run takes a new number, so a loop
+  // stops for good once another starts, even if both happen between two frames.
+  const currentLoop = useSharedValue(0);
+  const lastLoop = useRef(0);
 
   useEffect(() => {
     const context = ref.current?.getContext("webgpu");
@@ -133,10 +132,11 @@ const PresentModeCanvas = ({ device, mode, x, y }: PresentModeCanvasProps) => {
       x.value = canvas.clientWidth / 2;
       y.value = canvas.clientHeight / 2;
     }
-    running.value = true;
+    const loop = ++lastLoop.current;
 
     runOnUI(renderMarker)(
-      running,
+      currentLoop,
+      loop,
       x,
       y,
       device,
@@ -149,9 +149,9 @@ const PresentModeCanvas = ({ device, mode, x, y }: PresentModeCanvasProps) => {
     );
 
     return () => {
-      running.value = false;
+      currentLoop.value = 0;
     };
-  }, [device, mode, running, x, y]);
+  }, [currentLoop, device, mode, x, y]);
 
   return <Canvas ref={ref} style={styles.canvas} />;
 };
@@ -191,7 +191,7 @@ export const PresentModeExample = () => {
           {(["fifo", "mailbox"] as const).map((presentMode) => {
             const selected = mode === presentMode;
             return (
-              <RectButton
+              <Pressable
                 key={presentMode}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
@@ -206,7 +206,7 @@ export const PresentModeExample = () => {
                 >
                   {presentMode.toUpperCase()}
                 </Text>
-              </RectButton>
+              </Pressable>
             );
           })}
         </View>
@@ -277,7 +277,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   canvas: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   uiMarker: {
     position: "absolute",

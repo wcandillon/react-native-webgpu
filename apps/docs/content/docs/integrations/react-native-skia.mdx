@@ -1,43 +1,31 @@
 ---
 title: React Native Skia
-description: Share one Dawn and one GPU device with Skia's Graphite renderer.
+description: Share one Dawn, its GPU device and textures with Skia's Graphite renderer.
 ---
 
-react-native-webgpu and [`@shopify/react-native-skia`](https://shopify.github.io/react-native-skia/) work alongside each other nicely.
+React Native WebGPU and [React Native Skia](https://wcandillon.github.io/react-native-skia/) work alongside each other nicely.
 
-With the default (Ganesh) releases of react-native-skia there is no coupling at all: any version of either package can be installed together, and they simply don't interact.
+Starting with v3, React Native Skia renders with Graphite, on top of [Dawn](https://dawn.googlesource.com/dawn), the same WebGPU implementation React Native WebGPU is built on, and the two packages share it:
 
-Graphite builds of react-native-skia (the `@next` release channel) render through Dawn, the same WebGPU implementation react-native-webgpu is built on, and the two packages are designed to share it:
+- **One Dawn, shared.** The app contains a single copy of Dawn. Skia's device and every device you create through `navigator.gpu` live side by side, so devices and textures can move between the two libraries without a copy.
+- **The WebGPU API lives here.** React Native Skia does not install `navigator.gpu` or any WebGPU JS API. If you want to write WebGPU code in an app that uses Skia, install React Native WebGPU alongside it.
 
-- **One Dawn copy.** Both packages vendor the exact same prebuilt Dawn artifact, pinned to the Dawn revision of the Skia milestone (for example `dawn-chrome-m152`). When both are installed, react-native-skia detects react-native-webgpu at `pod install` time and defers to its copy, so the process contains exactly one Dawn. A build-time guard compares the two packages' Dawn tags and fails the native build on a mismatch instead of letting two incompatible copies coexist.
-- **One `wgpu::Instance`.** When a Graphite build of react-native-skia is present, react-native-webgpu adopts Skia's instance automatically at startup (discovered at runtime, independent of native-module initialization order). Graphite's device and every device you create through `navigator.gpu` live on the same instance.
-- **The WebGPU API lives here.** Graphite builds of react-native-skia do not install `navigator.gpu` or any WebGPU JS API; react-native-webgpu is the single WebGPU API surface. If you want to write WebGPU code in an app that uses Skia, install react-native-webgpu alongside it.
-
-<Callout type="info" title="Versions">
-Because a Graphite build links react-native-webgpu's Dawn copy, the two packages must be built against the same Dawn tag; this is what makes sharing an instance and importing devices sound. Releases are kept in lockstep, and the native build fails with an explicit message if the tags ever differ, so a mismatch surfaces at build time rather than as undefined behavior at runtime. Default (Ganesh) releases of react-native-skia have no such constraint.
-</Callout>
+With React Native Skia v2 (published as `@shopify/react-native-skia` up to 2.14) there is no coupling at all: any version of either package can be installed together, and they simply don't interact.
 
 ## Compatibility
 
-Both packages follow Chrome/Skia milestones: react-native-webgpu pins the Dawn revision from the Skia milestone's `DEPS`, and react-native-skia ships that milestone's binaries as `react-native-skia-graphite-*` `<milestone>.0.0`. Pick one row and install versions from it.
+Because the two packages share Dawn, React Native Skia v3 and React Native WebGPU must be built against the same Dawn release, which means installing them at matching versions. The table of compatible versions is maintained in the [React Native Skia documentation](https://wcandillon.github.io/react-native-skia/docs/webgpu).
 
-| Milestone | react-native-webgpu | Dawn release tag | `@shopify/react-native-skia` (Graphite `@next`) |
-| --- | --- | --- | --- |
-| m152 | 0.8.2 | `dawn-chrome-m152` | 2.12.0-next.1 (Graphite `152.0.0`) |
-| m150 | 0.7.0 – 0.8.1 | `dawn-chrome-m150` | 2.9.1-next.1 – 2.11.0-next.2 (Graphite `150.0.0`) |
+For SDK-archive integration, both packages must pin the same release version and `dawn.commit` in `binaries.json`. WebGPU supplies Dawn; Skia must use its compatible external-Dawn integration so the app links one copy. A mismatch fails with `Dawn version mismatch`. The older binary-npm integrations follow their release-specific installation instructions.
 
-Default (Ganesh) releases of react-native-skia — 2.11.0 at the time of writing — are not part of this pairing: they do not link Dawn, so any version works alongside any version of react-native-webgpu.
-
-react-native-webgpu 0.6.4 and earlier predate the interop APIs (`importDevice` landed in 0.7.0); install them alongside a default (Ganesh) build of react-native-skia only.
-
-To check what an installed pair is built against, compare `node -p "require('react-native-webgpu/package.json').dawn"` with the `graphiteDependencies` in `@shopify/react-native-skia`'s `package.json`. They have to name the same milestone.
+The Graphite previews of v2 (`@shopify/react-native-skia@next`) follow the same rule. Regular v2 releases don't use Dawn, so they work alongside any version of React Native WebGPU.
 
 ## Rendering with Skia's device
 
-`Skia.getNativeDevice()` returns the raw pointer of Graphite's `wgpu::Device` as a `BigInt`, and [`importDevice()`](/docs/getting-started/native-api#importing-an-external-device) wraps it into a regular `GPUDevice`:
+`Skia.getNativeDevice()` returns Skia's GPU device as a `BigInt` handle, and [`importDevice()`](/docs/getting-started/native-api#importing-an-external-device) wraps it into a regular `GPUDevice`:
 
 ```tsx
-import { Skia } from "@shopify/react-native-skia";
+import { Skia } from "react-native-skia";
 import { Canvas, importDevice } from "react-native-webgpu";
 
 const device = importDevice(Skia.getNativeDevice());
@@ -51,35 +39,72 @@ A few things to know:
 
 - **Lifetime.** The device is owned by Skia's Graphite context and is valid for the lifetime of the process. `importDevice` takes its own reference.
 - **Device loss.** Skia treats the loss of its device as fatal. Treat an imported device accordingly: there is no point requesting a replacement from `navigator.gpu` on loss.
-- **You can still create your own devices.** `navigator.gpu.requestAdapter()` and `requestDevice()` work as usual; devices you create are siblings of Graphite's device on the shared instance. Use a dedicated device when you want your GPU work isolated from Skia's command queue.
-- **Threading.** The imported device follows the same [threading model](/docs/getting-started/native-api#threading-model) as any other device. Note that Graphite records and submits its own work on the device concurrently; Dawn synchronizes device access internally.
+- **You can still create your own devices.** `navigator.gpu.requestAdapter()` and `requestDevice()` work as usual; they coexist with Skia's device. Use a dedicated device when you want your GPU work isolated from Skia's command queue.
+- **Threading.** The imported device follows the same [threading model](/docs/getting-started/native-api#threading-model) as any other device. Skia submits its own work on the same device concurrently; Dawn synchronizes device access for you.
 
 ## Zero-copy texture sharing
 
-Textures cross the package boundary the same way the device does: as raw pointers on the shared device.
+Textures cross the package boundary the same way the device does, without a copy.
 
-**WebGPU texture as a Skia image.** Every `GPUTexture` exposes a non-spec `nativePointer` (a `BigInt` of the `WGPUTexture` handle, borrowed: keep the `GPUTexture` alive while the pointer is in use). `Skia.Image.MakeImageFromNativeTexture` wraps it into an `SkImage` without copying:
+**WebGPU texture as a Skia image.** `Skia.Image.MakeImageFromGPUTexture` wraps a `GPUTexture` of the shared device into an `SkImage` without copying. The image keeps its own reference, so the `GPUTexture` may be garbage collected but must not be destroyed while the image is in use:
 
 ```tsx
 const texture = device.createTexture({ ... });
 // render into it with WebGPU, then draw it with Skia:
-const image = Skia.Image.MakeImageFromNativeTexture(texture.nativePointer);
+const image = Skia.Image.MakeImageFromGPUTexture(texture);
 ```
 
-**Skia image as a WebGPU texture.** `Skia.Image.MakeNativeTextureFromImage` uploads an `SkImage` into a texture on the shared device and returns a `+1` pointer; `adoptTexture()` wraps it into a `GPUTexture` that owns that reference:
+**Skia image as a WebGPU texture.** `Skia.Image.MakeGPUTextureFromImage` uploads an `SkImage` into a texture on the shared device and returns a texture handle; `adoptTexture()` wraps it into a `GPUTexture`:
 
 ```tsx
 import { adoptTexture } from "react-native-webgpu";
 
-const texture = adoptTexture(Skia.Image.MakeNativeTextureFromImage(image));
+const texture = adoptTexture(Skia.Image.MakeGPUTextureFromImage(image));
 // sample it in a render pipeline via texture.createView()
 ```
 
-Adopt each pointer exactly once: the returned `GPUTexture` releases the reference when destroyed.
+Adopt each handle exactly once: the returned `GPUTexture` owns it and releases it when destroyed.
 
-Platform surfaces (`CVPixelBuffer` / `AHardwareBuffer`) can also cross the boundary through [`importSharedTextureMemory`](/api/gpu-device-extensions#importsharedtexturememory), or as external textures via `RNWebGPU.createVideoFrameFromNativeBuffer` + `importExternalTexture`.
+**Skia drawing into a WebGPU texture.** `Skia.Surface.MakeFromGPUTexture` wraps a texture of the shared device into an `SkSurface` that draws straight into it. Create the texture with the `RENDER_ATTACHMENT` usage, plus `TEXTURE_BINDING` to sample the result:
+
+```tsx
+const surface = Skia.Surface.MakeFromGPUTexture(texture);
+surface.getCanvas().drawCircle(128, 128, 64, paint);
+// Submit Skia's commands ahead of the WebGPU pass that samples the texture
+surface.flush();
+```
+
+The surface holds its own reference to the texture. Dispose it before calling `texture.destroy()`.
+
+Platform surfaces (`CVPixelBuffer` / `AHardwareBuffer`) stay on the WebGPU side: sample them through [`importSharedTextureMemory`](/api/gpu-device-extensions#importsharedtexturememory) or `importExternalTexture`, or copy them into a texture for Skia as described below.
+
+**Skia drawing into a native buffer.** The same `MakeFromGPUTexture` draws into a buffer from `createNativeBuffer()`, imported with `importSharedTextureMemory()`, and a [`NativeBufferView`](/api/native-buffer#nativebufferview) displays the result. A screen with many small Skia drawings, such as icons or thumbnails, then needs one buffer per drawing rather than one canvas each. See [Rendering into a buffer](/docs/getting-started/native-buffers#rendering-into-a-buffer) and the [200 icons example](https://github.com/wcandillon/react-native-webgpu/blob/main/apps/example/src/IconBenchmark/IconBenchmark.tsx).
+
+## Video and camera frames
+
+Starting with v3, React Native Skia has no native buffer API of its own: video and camera frames reach Skia through React Native WebGPU.
+[`copyExternalImageToTexture`](/api/gpu-device-extensions#copyexternalimagetotexture-with-a-native-frame) renders a frame into a texture of the shared device, with the YUV conversion and the rotation done on the GPU, and `Skia.Image.MakeImageFromGPUTexture` wraps that texture into an `SkImage`:
+
+```tsx
+import { importDevice } from "react-native-webgpu";
+
+const device = importDevice(Skia.getNativeDevice());
+// For each frame, a NativeBuffer from a camera or a video library:
+device.queue.copyExternalImageToTexture(
+  { source: frame, rotation },
+  { texture },
+  [texture.width, texture.height],
+);
+frame.release();
+const image = Skia.Image.MakeImageFromGPUTexture(texture);
+```
+
+For video, [React Native Skia Video](https://github.com/AzzappApp/react-native-skia-video) decodes, composes and exports videos with Skia; its [React Native Skia v3 version](https://github.com/AzzappApp/react-native-skia-video/pull/63) moves frames between the platform decoders and Skia through React Native WebGPU, without CPU copies.
+The [Native Buffers guide](/docs/getting-started/native-buffers) covers the other paths, from importing a buffer once to displaying one.
 
 ## See also
 
-- [Native APIs](/docs/getting-started/native-api) - `importDevice` and the threading model
-- [Native Extensions](/api/gpu-device-extensions) - native texture interop on `GPUDevice`
+- [WebGPU in the React Native Skia documentation](https://wcandillon.github.io/react-native-skia/docs/webgpu): complete examples, including Three.js in both directions
+- [Platform Guide](/docs/getting-started/native-api): `importDevice` and the threading model
+- [Native Extensions](/api/gpu-device-extensions): native texture interop on `GPUDevice`
+- [Native Buffers](/docs/getting-started/native-buffers): video frames, camera frames and `NativeBufferView`

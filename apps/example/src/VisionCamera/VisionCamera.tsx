@@ -30,7 +30,7 @@ import {
   PIXELATE_BLOCKS,
   type Modes,
 } from "./features";
-import { CAMERA_PRELUDE, SHADER } from "./shaders";
+import { SHADER } from "./shaders";
 
 // Camera frame → SharedTextureMemory (NV12 biplanar) → GPUExternalTexture →
 // textureSampleBaseClampToEdge with hardware YUV/sRGB conversion → chromatic
@@ -42,19 +42,15 @@ import { CAMERA_PRELUDE, SHADER } from "./shaders";
 // pipeline / sampler / buffer, so the closure references below auto-box on
 // the way into the worklet and auto-unbox on the way out.
 //
-// The WGSL (SHADER + CAMERA_PRELUDE) lives in ./shaders.
+// The WGSL (SHADER) lives in ./shaders.
 
-const REQUIRED_FEATURES: GPUFeatureName[] = [
-  "rnwebgpu/native-texture" as GPUFeatureName,
-  "dawn-multi-planar-formats" as GPUFeatureName,
-];
-
-// Android-only feature, gates Dawn's "wrap a YCbCr AHB as a GPUExternalTexture
-// with implicit SamplerYcbcrConversion" path. Without it our native
-// `importExternalTexture` flow on Android can't produce a usable external
-// texture from a camera frame. We probe the adapter for it and surface a
-// clear error if the device's Vulkan driver doesn't advertise it (e.g. some
-// Android-Desktop / Chromebook configurations).
+// Camera frames import through the Dawn features requestDevice() enables by
+// default whenever the adapter supports them: IOSurface import and the NV12
+// multi-planar format on iOS, AHardwareBuffer import and Dawn's "wrap a YCbCr
+// AHB as a GPUExternalTexture with implicit SamplerYcbcrConversion" path on
+// Android. Some Android Vulkan drivers (e.g. some Android-Desktop / Chromebook
+// configurations) lack the latter; we check the device for it to surface a
+// clear error instead of failing on the first frame.
 const OPAQUE_YCBCR_EXT =
   "opaque-ycbcr-android-for-external-texture" as GPUFeatureName;
 
@@ -110,34 +106,7 @@ const CameraView = () => {
         if (!adapter) {
           throw new Error("requestAdapter returned null");
         }
-        const adapterFeatures = [...adapter.features].sort();
-        console.log(
-          "[VisionCamera] adapter features (" +
-            adapterFeatures.length +
-            "): " +
-            adapterFeatures.join(", "),
-        );
-        const hasOpaqueYCbCrExt =
-          Platform.OS !== "android" || adapter.features.has(OPAQUE_YCBCR_EXT);
-        if (Platform.OS === "android" && !hasOpaqueYCbCrExt) {
-          throw new Error(
-            "This Android device's Vulkan driver doesn't advertise " +
-              "opaque-ycbcr-android-for-external-texture. Camera-frame import " +
-              "as a GPUExternalTexture isn't supported here. (This is a " +
-              "device/driver limitation, not a code issue.)",
-          );
-        }
-        const featuresToRequest: GPUFeatureName[] = [
-          ...REQUIRED_FEATURES,
-          ...(Platform.OS === "android" ? [OPAQUE_YCBCR_EXT] : []),
-        ];
-        console.log(
-          "[VisionCamera] requesting device with features: " +
-            featuresToRequest.join(", "),
-        );
-        const device = await adapter.requestDevice({
-          requiredFeatures: featuresToRequest,
-        });
+        const device = await adapter.requestDevice();
         if (cancelled) {
           return;
         }
@@ -145,6 +114,17 @@ const CameraView = () => {
           "[VisionCamera] device created, features: " +
             [...device.features].sort().join(", "),
         );
+        if (
+          Platform.OS === "android" &&
+          !device.features.has(OPAQUE_YCBCR_EXT)
+        ) {
+          throw new Error(
+            "This Android device's Vulkan driver doesn't advertise " +
+              "opaque-ycbcr-android-for-external-texture. Camera-frame import " +
+              "as a GPUExternalTexture isn't supported here. (This is a " +
+              "device/driver limitation, not a code issue.)",
+          );
+        }
         setGpu({ adapter, device });
       } catch (e) {
         if (cancelled) {
@@ -159,7 +139,6 @@ const CameraView = () => {
     };
   }, []);
   const device = gpu?.device ?? null;
-  const adapter = gpu?.adapter ?? null;
   // Capture the RNWebGPU singleton into a local so the frame-processor worklet
   // closes over it. RNWebGPU is a registered, boxable WebGPU NativeObject, so
   // the Worklets custom serializer ships it across the worklet boundary the same
@@ -200,7 +179,6 @@ const CameraView = () => {
     blurWidth: number;
     blurHeight: number;
   } | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [modes, setModes] = useState<Modes>(INITIAL_MODES);
   const cycle = useCallback((key: keyof Modes, optionsCount: number) => {
     setModes((prev) => ({ ...prev, [key]: (prev[key] + 1) % optionsCount }));
@@ -209,19 +187,6 @@ const CameraView = () => {
   // Initialize pipeline once device + canvas are both ready.
   useEffect(() => {
     if (!device || pipelineState) {
-      return;
-    }
-    const missing = REQUIRED_FEATURES.filter((f) => !device.features.has(f));
-    if (missing.length > 0) {
-      setError(
-        `Device missing features [${missing.join(", ")}]. Adapter: ${
-          adapter
-            ? [...adapter.features]
-                .filter((f) => f.toString().startsWith("shared-"))
-                .join(", ") || "none"
-            : "n/a"
-        }`,
-      );
       return;
     }
     const context = ref.current?.getContext("webgpu");
@@ -239,7 +204,7 @@ const CameraView = () => {
     });
 
     const module = device.createShaderModule({
-      code: CAMERA_PRELUDE + SHADER,
+      code: SHADER,
     });
     const pipeline = device.createRenderPipeline({
       layout: "auto",
@@ -256,8 +221,8 @@ const CameraView = () => {
       minFilter: "linear",
     });
     const uniformBuffer = device.createBuffer({
-      // vec4f params + vec4u modes + 3x vec4f yuvToRgbMatrix rows.
-      size: 80,
+      // vec4f params + vec4u modes.
+      size: 32,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -272,7 +237,7 @@ const CameraView = () => {
     );
 
     const prepassModule = device.createShaderModule({
-      code: CAMERA_PRELUDE + PREPASS_SHADER,
+      code: PREPASS_SHADER,
     });
     const prepassPipeline = device.createRenderPipeline({
       layout: "auto",
@@ -285,8 +250,8 @@ const CameraView = () => {
       primitive: { topology: "triangle-list" },
     });
     const prepassUniformBuffer = device.createBuffer({
-      // 2x vec2f sizes + 3x vec4f yuvToRgbMatrix rows.
-      size: 64,
+      // 2x vec2f sizes.
+      size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -394,7 +359,7 @@ const CameraView = () => {
       blurWidth,
       blurHeight,
     });
-  }, [device, adapter, ref, pipelineState]);
+  }, [device, ref, pipelineState]);
 
   // Build the frame processor worklet. Captured WebGPU objects flow into the
   // worklet runtime via the registerWebGPUForReanimated custom serializer.
@@ -454,18 +419,17 @@ const CameraView = () => {
       try {
         let videoFrame;
         try {
-          // Call createVideoFrameFromNativeBuffer on the captured RNWebGPU
+          // Call createNativeBufferFromPointer on the captured RNWebGPU
           // singleton (see `rnwgpu` above). It rides into this worklet via the
           // WebGPU custom serializer, same as `device`, so the factory can live
           // on RNWebGPU where the native platform context already is — no
           // GPUDevice-level workaround and no PlatformContext global singleton.
-          videoFrame = rnwgpu.createVideoFrameFromNativeBuffer(
+          videoFrame = rnwgpu.createNativeBufferFromPointer(
             nativeBuffer.pointer,
           );
         } catch (e) {
           console.warn(
-            "[VisionCamera] createVideoFrameFromNativeBuffer threw: " +
-              String(e),
+            "[VisionCamera] createNativeBufferFromPointer threw: " + String(e),
           );
           throw e;
         }
@@ -476,8 +440,8 @@ const CameraView = () => {
           // the portrait canvas. On Android the buffer additionally arrives
           // mirrored on both axes relative to the canvas (buffer Y-origin),
           // which is the same as an extra 180° rotation, folded in below.
-          // YUV->RGB is applied in the shader via the
-          // GPUExternalTexture.yuvToRgbMatrix uniform (see CAMERA_PRELUDE).
+          // The external texture converts the camera's YUV to RGB while
+          // sampling, on both platforms.
           let rotationDeg: 0 | 90 | 180 | 270 = 0;
           if (frame.orientation === "right") {
             rotationDeg = 90;
@@ -520,15 +484,9 @@ const CameraView = () => {
             );
             throw e;
           }
-          // Per-buffer YUV->RGB conversion for the shader: the driver-derived
-          // matrix on the Android opaque-YCbCr path, an identity passthrough
-          // on iOS / RGBA surfaces (see CAMERA_PRELUDE).
-          const yuvMatrix = externalTex.yuvToRgbMatrix;
-
-          // 80-byte uniform: vec4f params + vec4u modes + the three vec4f
-          // yuvToRgbMatrix rows. Built on a single ArrayBuffer so the f32/u32
-          // halves go up in one writeBuffer call.
-          const uniformData = new ArrayBuffer(80);
+          // 32-byte uniform: vec4f params + vec4u modes. Built on a single
+          // ArrayBuffer so the f32/u32 halves go up in one writeBuffer call.
+          const uniformData = new ArrayBuffer(32);
           const uniformF32 = new Float32Array(uniformData);
           const uniformU32 = new Uint32Array(uniformData);
           uniformF32[0] = sx;
@@ -539,9 +497,6 @@ const CameraView = () => {
           uniformU32[5] = modes.tint;
           uniformU32[6] = modes.vignette;
           uniformU32[7] = blurMode;
-          for (let i = 0; i < 12; i++) {
-            uniformF32[8 + i] = yuvMatrix[i] ?? 0;
-          }
           device.queue.writeBuffer(uniformBuffer, 0, uniformData);
           const bindGroup = device.createBindGroup({
             layout: pipeline.getBindGroupLayout(0),
@@ -560,13 +515,7 @@ const CameraView = () => {
             device.queue.writeBuffer(
               prepassUniformBuffer,
               0,
-              new Float32Array([
-                dispW,
-                dispH,
-                canvasWidth,
-                canvasHeight,
-                ...yuvMatrix,
-              ]),
+              new Float32Array([dispW, dispH, canvasWidth, canvasHeight]),
             );
             const prepassBindGroup = device.createBindGroup({
               layout: prepassPipeline.getBindGroupLayout(0),
@@ -669,13 +618,6 @@ const CameraView = () => {
         <Text style={styles.errorText}>
           Device creation failed: {deviceError}
         </Text>
-      </View>
-    );
-  }
-  if (error) {
-    return (
-      <View style={styles.errorContainer}>
-        <Text style={styles.errorText}>{error}</Text>
       </View>
     );
   }

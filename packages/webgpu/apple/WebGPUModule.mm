@@ -1,6 +1,9 @@
 #import "WebGPUModule.h"
 #include "ApplePlatformContext.h"
+#include "DawnBlobCache.h"
 #import "GPUCanvasContext.h"
+#include "GpuPurge.h"
+#import "RNWGUIKit.h"
 
 #import <React/RCTBridge+Private.h>
 #import <React/RCTCallInvoker.h>
@@ -20,6 +23,24 @@ namespace react = facebook::react;
 - (void *)runtime;
 @end
 
+#if !TARGET_OS_OSX
+// A memory warning goes to the native side as it comes, which decides when the
+// GPU memory nothing uses goes back to the system (see GpuPurge). Once for the
+// process: devices outlive a React reload.
+static void observeMemoryWarnings() {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *) {
+                  rnwgpu::GpuPurge::onMemoryWarning();
+                }];
+  });
+}
+#endif
+
 @implementation WebGPUModule
 
 RCT_EXPORT_MODULE(WebGPUModule)
@@ -31,17 +52,51 @@ static std::shared_ptr<rnwgpu::RNWebGPUManager> webgpuManager;
 // calls setCallInvoker: during module initialization.
 @synthesize callInvoker = _callInvoker;
 
+// Synthesize the view registry so the TurboModule infra injects it too. It
+// resolves React tags to native views in both Bridge and Bridgeless mode
+// (Fabric component views included), which drawElementImageToTexture needs.
+@synthesize viewRegistry_DEPRECATED = _viewRegistry_DEPRECATED;
+
+// Synthesize the module registry so the TurboModule infra injects it too. It
+// reaches React Native's BlobModule in both Bridge and Bridgeless mode.
+@synthesize moduleRegistry = _moduleRegistry;
+
 + (std::shared_ptr<rnwgpu::RNWebGPUManager>)getManager {
   return webgpuManager;
 }
 
-#pragma Setup and invalidation
+#pragma mark - Setup and invalidation
 
 + (BOOL)requiresMainQueueSetup {
   return YES;
 }
 
+#if TARGET_OS_OSX
+- (instancetype)init {
+  if (self = [super init]) {
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(applicationWillTerminate:)
+               name:NSApplicationWillTerminateNotification
+             object:nil];
+  }
+  return self;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+  // AppKit exits without necessarily invalidating the React instance. Release
+  // the manager before static teardown destroys SurfaceRegistry and its mutex.
+  [self invalidate];
+}
+#endif
+
 - (void)invalidate {
+#if TARGET_OS_OSX
+  [[NSNotificationCenter defaultCenter]
+      removeObserver:self
+                name:NSApplicationWillTerminateNotification
+              object:nil];
+#endif
   webgpuManager = nil;
 }
 
@@ -74,8 +129,48 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(install) {
     return [NSNumber numberWithBool:NO];
   }
 
+  // Main-thread only (see ApplePlatformContext::ViewLookup). Weak: the module
+  // is invalidated on reload, after which lookups simply fail.
+  __weak WebGPUModule *weakSelf = self;
+  rnwgpu::ApplePlatformContext::ViewLookup viewLookup =
+      [weakSelf](int tag) -> void * {
+    WebGPUModule *strongSelf = weakSelf;
+    if (strongSelf == nil) {
+      return nullptr;
+    }
+    RNWGPlatformView *view =
+        [strongSelf.viewRegistry_DEPRECATED viewForReactTag:@(tag)];
+    return (__bridge void *)view;
+  };
+  rnwgpu::ApplePlatformContext::BlobManagerLookup blobManagerLookup =
+      [weakSelf]() -> void * {
+    WebGPUModule *strongSelf = weakSelf;
+    if (strongSelf == nil) {
+      return nullptr;
+    }
+    return (__bridge void *)[strongSelf.moduleRegistry
+        moduleForName:"BlobModule"];
+  };
   std::shared_ptr<rnwgpu::PlatformContext> platformContext =
-      std::make_shared<rnwgpu::ApplePlatformContext>();
+      std::make_shared<rnwgpu::ApplePlatformContext>(
+          std::move(viewLookup), std::move(blobManagerLookup));
+  // Dawn keeps the pipelines it compiles here, so a relaunch does not compile
+  // them again (see DawnBlobCache). The caches directory is per app on iOS but
+  // shared on macOS, hence the bundle identifier.
+  NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory,
+                                                         NSUserDomainMask, YES)
+                         .firstObject;
+  NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+  if (caches != nil) {
+    if (bundle != nil) {
+      caches = [caches stringByAppendingPathComponent:bundle];
+    }
+    rnwgpu::DawnBlobCache::setDirectory(
+        [caches stringByAppendingPathComponent:@"webgpu-dawn"].UTF8String);
+  }
+#if !TARGET_OS_OSX
+  observeMemoryWarnings();
+#endif
   webgpuManager = std::make_shared<rnwgpu::RNWebGPUManager>(runtime, jsInvoker,
                                                             platformContext);
   return @true;

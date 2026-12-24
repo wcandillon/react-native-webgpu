@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { PixelRatio, Platform, StyleSheet, Text, View } from "react-native";
+import { PixelRatio, StyleSheet, Text, View } from "react-native";
 import {
   Canvas,
+  createTestVideoPlayer,
   useCanvasRef,
   useDevice,
   type NativeCanvas,
-  type NativeVideoFrame,
-  type VideoPlayer,
+  type NativeBuffer,
 } from "react-native-webgpu";
 
 // This is the SharedTextureMemory demo, rewritten to use
@@ -63,41 +63,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 }
 `;
 
-// importExternalTexture is backed by the "rnwebgpu/native-texture" umbrella
-// feature (it imports the frame's IOSurface / AHardwareBuffer as shared texture
-// memory, then wraps that as an external texture). Like importExternalTexture on
-// the web, that capability is now enabled by default: requestDevice / useDevice
-// turns it on automatically whenever the adapter supports it, so we don't pass
-// anything in requiredFeatures. We keep the name only to feature-detect and
-// degrade gracefully on hardware that doesn't support it.
-const FEATURE = "rnwebgpu/native-texture" as GPUFeatureName;
+// importExternalTexture imports the frame's IOSurface / AHardwareBuffer as
+// shared texture memory and wraps it as an external texture. Like on the web,
+// nothing has to be requested: useDevice / requestDevice enable the Dawn
+// features behind it whenever the adapter supports them. On the rare hardware
+// that cannot import native surfaces the import throws, and the error names
+// what is missing.
 
 export const ImportExternalTexture = () => {
   const ref = useCanvasRef();
   const [error, setError] = useState<string | null>(null);
   const rafRef = useRef<number | null>(null);
 
-  const { device, adapter } = useDevice();
+  const { device } = useDevice();
 
   useEffect(() => {
     if (!device) {
       return;
     }
-    // native-texture is auto-enabled when supported; if it is still missing,
-    // this hardware/driver can't back importExternalTexture.
-    if (!device.features.has(FEATURE)) {
-      setError(
-        `This device doesn't support ${FEATURE} (importExternalTexture). Adapter supports: ${
-          adapter
-            ? [...adapter.features]
-                .filter((f) => f.toString().startsWith("shared-"))
-                .join(", ") || "none"
-            : "n/a"
-        }`,
-      );
-      return;
-    }
-
     const context = ref.current?.getContext("webgpu");
     if (!context) {
       return;
@@ -112,21 +95,13 @@ export const ImportExternalTexture = () => {
       alphaMode: "premultiplied",
     });
 
-    // Pick a frame source per platform. On iOS we stream a real video via
-    // AVPlayer; elsewhere we don't have a video pipeline yet, so we use a
-    // single synthetic IOSurface/AHardwareBuffer frame. A VideoPlayer exposes
-    // copyLatestFrame() (a fresh frame each tick) while a NativeVideoFrame does
-    // not — the render loop tells them apart with that property.
-    let source: VideoPlayer | NativeVideoFrame;
-    if (Platform.OS === "ios") {
-      const VIDEO_URL =
-        "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4";
-      const player = RNWebGPU.createVideoPlayer(VIDEO_URL);
-      player.play();
-      source = player;
-    } else {
-      source = RNWebGPU.createTestVideoFrame(1024, 1024);
-    }
+    // A real video on both platforms: AVPlayer decodes BGRA frames on iOS,
+    // MediaPlayer writes its native YUV layout on Android, and
+    // importExternalTexture samples either one.
+    const VIDEO_URL =
+      "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4";
+    const player = createTestVideoPlayer(VIDEO_URL);
+    player.play();
 
     const module = device.createShaderModule({ code: SHADER });
     const pipeline = device.createRenderPipeline({
@@ -164,22 +139,41 @@ export const ImportExternalTexture = () => {
       }
     };
 
-    // Hold the current frame across rAF ticks. For a VideoPlayer we pull the
-    // latest frame each tick (keeping the previous one when the decoder hasn't
-    // produced a new one yet, to avoid a black flash); for a one-shot
-    // NativeVideoFrame we just keep re-importing the same frame.
-    let currentFrame: NativeVideoFrame | null =
-      "copyLatestFrame" in source ? null : source;
+    // Hold the current frame across rAF ticks: pull the latest frame each
+    // tick, and keep the previous one when the decoder hasn't produced a new
+    // one yet, to avoid a black flash.
+    let currentFrame: NativeBuffer | null = null;
     let lastDims: [number, number] | null = null;
 
     const render = () => {
-      if ("copyLatestFrame" in source) {
-        const newFrame = source.copyLatestFrame();
-        if (newFrame) {
-          if (currentFrame) {
-            currentFrame.release();
-          }
-          currentFrame = newFrame;
+      const newFrame = player.copyLatestFrame();
+      if (newFrame) {
+        if (currentFrame) {
+          currentFrame.release();
+        }
+        currentFrame = newFrame;
+      }
+
+      // A GPUExternalTexture expires after each submit, so re-import one every
+      // tick, even when sampling the same frame as last tick. Unlike on the
+      // web, the shared-memory begin/end-access window is tied to this
+      // wrapper's lifetime, so we destroy() it right after submit (below) to
+      // release the surface promptly instead of waiting for GC.
+      let externalTex: GPUExternalTexture | null = null;
+      if (currentFrame) {
+        try {
+          externalTex = device.importExternalTexture({
+            source: currentFrame,
+            label: "video-frame",
+            // A video recorded in portrait stores landscape frames with a
+            // rotation; Dawn bakes it into the sampling transform.
+            rotation: player.rotation,
+          });
+        } catch (e) {
+          // Rare: a driver or an emulator that cannot import native surfaces.
+          // The error names what is missing; show it and stop.
+          setError(e instanceof Error ? e.message : String(e));
+          return;
         }
       }
 
@@ -195,51 +189,34 @@ export const ImportExternalTexture = () => {
         ],
       });
 
-      // A GPUExternalTexture expires after each submit, so re-import one every
-      // tick, even when sampling the same frame as last tick. Unlike on the
-      // web, the shared-memory begin/end-access window is tied to this
-      // wrapper's lifetime, so we destroy() it right after submit (below) to
-      // release the surface promptly instead of waiting for GC.
-      let externalTex: GPUExternalTexture | null = null;
-      if (currentFrame) {
-        try {
-          externalTex = device.importExternalTexture({
-            source: currentFrame,
-            label: "video-frame",
-          });
-        } catch (e) {
-          console.warn("[ImportExternalTexture] import failed:", e);
+      if (externalTex && currentFrame) {
+        if (
+          !lastDims ||
+          lastDims[0] !== currentFrame.width ||
+          lastDims[1] !== currentFrame.height
+        ) {
+          const [sx, sy] = computeUvScale(
+            currentFrame.width,
+            currentFrame.height,
+          );
+          device.queue.writeBuffer(
+            uniformBuffer,
+            0,
+            new Float32Array([sx, sy]),
+          );
+          lastDims = [currentFrame.width, currentFrame.height];
         }
-
-        if (externalTex) {
-          if (
-            !lastDims ||
-            lastDims[0] !== currentFrame.width ||
-            lastDims[1] !== currentFrame.height
-          ) {
-            const [sx, sy] = computeUvScale(
-              currentFrame.width,
-              currentFrame.height,
-            );
-            device.queue.writeBuffer(
-              uniformBuffer,
-              0,
-              new Float32Array([sx, sy]),
-            );
-            lastDims = [currentFrame.width, currentFrame.height];
-          }
-          const bindGroup = device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: externalTex },
-              { binding: 1, resource: sampler },
-              { binding: 2, resource: { buffer: uniformBuffer } },
-            ],
-          });
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(0, bindGroup);
-          pass.draw(3);
-        }
+        const bindGroup = device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: externalTex },
+            { binding: 1, resource: sampler },
+            { binding: 2, resource: { buffer: uniformBuffer } },
+          ],
+        });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.draw(3);
       }
 
       pass.end();
@@ -261,13 +238,9 @@ export const ImportExternalTexture = () => {
         currentFrame = null;
       }
       uniformBuffer.destroy();
-      // For the player, release it; the one-shot frame was released above as
-      // currentFrame (same object), so don't double-release it here.
-      if ("copyLatestFrame" in source) {
-        source.release();
-      }
+      player.release();
     };
-  }, [device, adapter, ref]);
+  }, [device, ref]);
 
   if (error) {
     return (

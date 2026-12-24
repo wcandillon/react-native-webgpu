@@ -1,6 +1,12 @@
 #include "GPUDevice.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -8,14 +14,20 @@
 
 #include <ReactCommon/CallInvoker.h>
 
+#include "dawn/native/DawnNative.h"
+
 #include "Convertors.h"
+#include "DawnBlobCache.h"
 #include "JSIConverter.h"
 
 #include "GPUFeatures.h"
 #include "GPUInternalError.h"
 #include "GPUOutOfMemoryError.h"
+#include "GPUPipelineError.h"
 #include "GPUValidationError.h"
-#include "RnFeatures.h"
+#include "NativeFrameImport.h"
+#include "SurfaceRegistry.h"
+#include "WGPULogger.h"
 
 namespace rnwgpu {
 
@@ -43,7 +55,167 @@ void defineHiddenProperty(jsi::Runtime &runtime, const jsi::Object &target,
                       jsi::String::createFromUtf8(runtime, name), descriptor);
 }
 
+// Has Dawn write what its pipeline cache holds to the blob cache. Nothing is
+// left to write once the device is lost or destroyed (Dawn drops the pipeline
+// cache with the backend), and nothing is written once the cache has refused
+// its data as too large. Any thread that may use the device.
+void flushDawnPipelineCache(const wgpu::Device &device,
+                            std::atomic<bool> &outgrown) {
+  if (outgrown.load(std::memory_order_relaxed) ||
+      dawn::native::IsDeviceLost(device.Get())) {
+    return;
+  }
+  // Dawn stores on this thread, before PerformIdleTasks returns, and stores
+  // nothing but the pipeline cache on idle: a store refused as too large on
+  // the way is the pipeline cache's, and from then on serializing it (Dawn
+  // copies the whole of it out of the driver, hashes it and copies it again)
+  // would be for nothing.
+  const uint64_t refused = DawnBlobCache::refusedStoresOnThisThread();
+  dawn::native::PerformIdleTasks(device);
+  if (DawnBlobCache::refusedStoresOnThisThread() != refused) {
+    outgrown.store(true, std::memory_order_relaxed);
+  }
+}
+
+// Rejects the promise of createRenderPipelineAsync() or
+// createComputePipelineAsync() with a GPUPipelineError, as the spec has it:
+// its reason tells an invalid descriptor from a driver that could not build
+// the pipeline. Through `resolve`: a value factory that throws a JS error
+// rejects the promise with that very error (see
+// AsyncTaskHandle::State::schedule), where reject() makes a plain Error of a
+// message. Any thread.
+void rejectWithPipelineError(
+    const async::AsyncTaskHandle::ResolveFunction &resolve,
+    wgpu::CreatePipelineAsyncStatus status, std::string message) {
+  resolve([status,
+           message = std::move(message)](jsi::Runtime &runtime) -> jsi::Value {
+    throw jsi::JSError(runtime,
+                       GPUPipelineError::create(runtime, status, message));
+  });
+}
+
+// Has Dawn give the memory it keeps for reuse on a device back to the system.
+// Returns whether deletions still wait for submitted work to complete. Dawn
+// does nothing for a device that is lost or destroyed, which it checks with
+// the device locked. Any thread that may use the device.
+bool reduceDawnMemoryUsage(const wgpu::Device &device) {
+  // Not redundant with what ReduceMemoryUsage() does: it learns which work has
+  // completed but leaves what waits for that work to a tick, and an idle app
+  // does not tick.
+  device.Tick();
+  return dawn::native::ReduceMemoryUsage(device.Get());
+}
+
 } // namespace
+
+void GPUDevice::flushPipelineCache() {
+  // An imported device's cache is its owner's: nothing chained the blob cache
+  // onto it, and its owner's own threads may be using it.
+  if (_origin == Origin::Imported) {
+    return;
+  }
+  flushDawnPipelineCache(_instance, *_pipelineCacheOutgrown);
+}
+
+void GPUDevice::flushPipelineCacheIfDue() {
+  if (_origin == Origin::Imported ||
+      _pipelineCacheOutgrown->load(std::memory_order_relaxed)) {
+    return;
+  }
+  using Clock = std::chrono::steady_clock;
+  static constexpr auto kInterval =
+      std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(10))
+          .count();
+  const auto now = Clock::now().time_since_epoch().count();
+  auto last = _lastPipelineCacheFlush.load(std::memory_order_relaxed);
+  if (now - last < kInterval) {
+    return;
+  }
+  // Threads submitting at once (ImplicitDeviceSynchronization) race for the
+  // flush, and the one that claims the time does it.
+  if (!_lastPipelineCacheFlush.compare_exchange_strong(
+          last, now, std::memory_order_relaxed)) {
+    return;
+  }
+  // Off the submitting thread when Dawn's lock lets any thread use the
+  // device. The job holds the device by its Dawn handle, not this wrapper: it
+  // may outlive the wrapper, which must only go on its runtime's thread (see
+  // flushPipelineCaches).
+  if (_instance.HasFeature(wgpu::FeatureName::ImplicitDeviceSynchronization)) {
+    DawnBlobCache::post(
+        [device = _instance, outgrown = _pipelineCacheOutgrown] {
+          flushDawnPipelineCache(device, *outgrown);
+        });
+    return;
+  }
+  flushPipelineCache();
+}
+
+std::vector<GPUDevice::LiveDevice> GPUDevice::liveDevices() {
+  std::vector<LiveDevice> devices;
+  std::lock_guard<std::mutex> lock(getRegistryMutex());
+  for (const auto &entry : getRegistry()) {
+    GPUDevice *device = entry.second;
+    if (device->_origin == Origin::Imported ||
+        device->weak_from_this().expired()) {
+      continue;
+    }
+    devices.push_back({device->_instance, device->_pipelineCacheOutgrown,
+                       device->_async, device->weak_from_this()});
+  }
+  return devices;
+}
+
+void GPUDevice::flushPipelineCaches() {
+  for (const auto &live : liveDevices()) {
+    // Dawn locks a device that synchronizes itself around the flush, so this
+    // thread can do it, and does: the runtime's thread may be busy, and a
+    // runtime that polls its mailbox would hold the job until its next
+    // operation, which may never come before the process is killed.
+    if (live.synchronizesItself()) {
+      flushDawnPipelineCache(live.device, *live.pipelineCacheOutgrown);
+      continue;
+    }
+    if (!live.async) {
+      continue;
+    }
+    // A device used from its runtime's thread only is flushed there. Held
+    // weakly: a device collected before its runtime gets to the job has
+    // nothing left to flush, and the job must not keep it alive.
+    live.async->post([weak = live.wrapper](jsi::Runtime &) {
+      if (auto device = weak.lock()) {
+        device->flushPipelineCache();
+      }
+    });
+  }
+}
+
+bool GPUDevice::reduceMemoryUsage() {
+  bool pending = false;
+  for (const auto &live : liveDevices()) {
+    if (live.synchronizesItself()) {
+      pending |= reduceDawnMemoryUsage(live.device);
+    }
+  }
+  return pending;
+}
+
+bool GPUDevice::reduceMemoryUsageOnRuntimeThreads() {
+  bool asked = false;
+  for (const auto &live : liveDevices()) {
+    if (live.synchronizesItself() || !live.async) {
+      continue;
+    }
+    asked = true;
+    // Held weakly, as in flushPipelineCaches().
+    live.async->post([weak = live.wrapper](jsi::Runtime &) {
+      if (auto device = weak.lock()) {
+        reduceDawnMemoryUsage(device->_instance);
+      }
+    });
+  }
+  return asked;
+}
 
 void GPUDevice::notifyDeviceLost(wgpu::DeviceLostReason reason,
                                  std::string message) {
@@ -66,41 +238,35 @@ void GPUDevice::notifyDeviceLost(wgpu::DeviceLostReason reason,
     return;
   }
 
-  // getLost() only registers promises when the device's context has a
-  // CallInvoker (main JS runtime), so a non-empty list implies an invoker.
-  auto invoker = _async ? _async->callInvoker() : nullptr;
-  if (!invoker) {
-    return;
-  }
-
-  // Settle on the owning runtime's JS thread. The promises are held weakly:
-  // if the device graph was collected in the meantime there is nothing to do,
-  // since nobody could observe the resolution anyway. The shared_ptr is only
-  // there because jsi::WeakObject is move-only and std::function requires a
-  // copyable closure; it also ensures the WeakObjects are destroyed on the JS
-  // thread.
-  auto pending =
-      std::make_shared<std::vector<PendingLostPromise>>(std::move(toResolve));
-  invoker->invokeAsync([pending, info]() {
-    for (auto &entry : *pending) {
-      auto &runtime = *entry.runtime;
-      auto locked = entry.promise.lock(runtime);
+  // Settle each promise on the thread of the runtime that read it, through
+  // that runtime's context. The promises are held weakly: if the device graph
+  // was collected in the meantime there is nothing to do, since nobody could
+  // observe the resolution anyway. The shared_ptr is only there because
+  // jsi::WeakObject is move-only and std::function requires a copyable
+  // closure.
+  for (auto &entry : toResolve) {
+    auto context = entry.context.lock();
+    if (context == nullptr) {
+      continue;
+    }
+    auto pending = std::make_shared<jsi::WeakObject>(std::move(entry.promise));
+    context->post([pending, info](jsi::Runtime &runtime) {
+      auto locked = pending->lock(runtime);
       if (!locked.isObject()) {
-        continue;
+        return;
       }
       auto promiseObj = locked.getObject(runtime);
       auto resolveProp = promiseObj.getProperty(runtime, kLostResolveProp);
       if (!resolveProp.isObject() ||
           !resolveProp.getObject(runtime).isFunction(runtime)) {
-        continue;
+        return;
       }
       auto resolveFn = resolveProp.getObject(runtime).getFunction(runtime);
       resolveFn.call(runtime,
                      JSIConverter<std::shared_ptr<GPUDeviceLostInfo>>::toJSI(
                          runtime, info));
-    }
-    pending->clear();
-  });
+    });
+  }
 }
 
 void GPUDevice::forceLossForTesting() {
@@ -118,21 +284,32 @@ GPUDevice::createBuffer(std::shared_ptr<GPUBufferDescriptor> descriptor) {
         "GPUDevice::createBuffer(): Error with GPUBufferDescriptor");
   }
   auto result = _instance.CreateBuffer(&desc);
-  return std::make_shared<GPUBuffer>(result, _async,
-                                     descriptor->label.value_or(""));
+  return std::make_shared<GPUBuffer>(result, _async, _ticker,
+                                     descriptor->label.value_or(""),
+                                     static_cast<bool>(desc.mappedAtCreation));
 }
 
 std::shared_ptr<GPUSupportedLimits> GPUDevice::getLimits() {
   wgpu::Limits limits{};
-  if (!_instance.GetLimits(&limits)) {
+  if (_instance.GetLimits(&limits) != wgpu::Status::Success) {
     throw std::runtime_error("failed to get device limits");
   }
   return std::make_shared<GPUSupportedLimits>(limits);
 }
 
+std::shared_ptr<GPUAdapterInfo> GPUDevice::getAdapterInfo() {
+  // The same info as the adapter's own (GPUAdapter::getInfo), which a device
+  // keeps for as long as it lives, lost or destroyed included.
+  return GPUAdapterInfo::fromAdapter(_instance.GetAdapter());
+}
+
 std::shared_ptr<GPUQueue> GPUDevice::getQueue() {
-  auto result = _instance.GetQueue();
-  return std::make_shared<GPUQueue>(result, _async, _label);
+  std::call_once(_queueOnce, [this] {
+    _queue = std::make_shared<GPUQueue>(_instance, _instance.GetQueue(), _async,
+                                        _ticker, _videoFrameBlit, _label,
+                                        weak_from_this());
+  });
+  return _queue;
 }
 
 std::shared_ptr<GPUCommandEncoder> GPUDevice::createCommandEncoder(
@@ -149,6 +326,13 @@ std::shared_ptr<GPUCommandEncoder> GPUDevice::createCommandEncoder(
 }
 
 void GPUDevice::destroy() {
+  // The last chance to write what the pipelines added to Dawn's pipeline
+  // cache: once destroyed, the device has nothing left to serialize.
+  flushPipelineCache();
+  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
+  // Any canvas surface holding a swapchain for this device must let go of it
+  // while the device is alive (see SurfaceInfo::releaseSurfaceForDevice).
+  SurfaceRegistry::getInstance().releaseSurfacesForDevice(_instance);
   _instance.Destroy();
   notifyDeviceLost(wgpu::DeviceLostReason::Destroyed, "device was destroyed");
 }
@@ -308,47 +492,25 @@ std::shared_ptr<GPUExternalTexture> GPUDevice::importExternalTexture(
 
 std::shared_ptr<GPUSharedTextureMemory> GPUDevice::importSharedTextureMemory(
     std::shared_ptr<GPUSharedTextureMemoryDescriptor> descriptor) {
-  if (!descriptor || descriptor->handle == nullptr) {
-    throw std::runtime_error("GPUDevice::importSharedTextureMemory(): handle "
-                             "must be a non-null native pointer");
+  static constexpr const char *kCaller = "GPUDevice::importSharedTextureMemory";
+  if (!descriptor || (!descriptor->source && descriptor->handle == nullptr)) {
+    throw std::runtime_error(
+        "GPUDevice::importSharedTextureMemory(): source (a NativeBuffer) or "
+        "handle (a non-null native pointer) is required");
   }
-
-  wgpu::SharedTextureMemoryDescriptor desc{};
   std::string label = descriptor->label.value_or("");
-  if (!label.empty()) {
-    desc.label = wgpu::StringView(label.c_str(), label.size());
+  wgpu::SharedTextureMemory memory;
+  if (descriptor->source) {
+    memory = native_frame::importMemory(_instance, descriptor->source->handle(),
+                                        label, kCaller);
+  } else {
+    VideoFrameHandle frame;
+    frame.handle = descriptor->handle;
+    memory = native_frame::importMemory(_instance, frame, label, kCaller);
   }
-
-#if defined(__APPLE__)
-  wgpu::SharedTextureMemoryIOSurfaceDescriptor platformDesc{};
-  platformDesc.ioSurface = descriptor->handle;
-  // Default off: enabling it propagates StorageBinding into properties.usage,
-  // which then forces memory.createTexture() (no-descriptor form) to validate
-  // the format against storage capabilities. bgra8unorm (the standard
-  // CVPixelBuffer format) only supports storage when the device opts into the
-  // bgra8unorm-storage feature, so unconditionally setting this here breaks
-  // the common sample-only case.
-  platformDesc.allowStorageBinding = false;
-  desc.nextInChain = &platformDesc;
-#elif defined(__ANDROID__)
-  wgpu::SharedTextureMemoryAHardwareBufferDescriptor platformDesc{};
-  platformDesc.handle = descriptor->handle;
-  desc.nextInChain = &platformDesc;
-#else
-  throw std::runtime_error(
-      "GPUDevice::importSharedTextureMemory(): unsupported platform");
-#endif
-
-  auto memory = _instance.ImportSharedTextureMemory(&desc);
-  if (memory == nullptr) {
-    throw std::runtime_error("GPUDevice::importSharedTextureMemory(): "
-                             "ImportSharedTextureMemory returned null - is the "
-                             "'shared-texture-memory-iosurface' (Apple) or "
-                             "'shared-texture-memory-ahardware-buffer' "
-                             "(Android) feature enabled on the device?");
-  }
-  return std::make_shared<GPUSharedTextureMemory>(std::move(memory),
-                                                  std::move(label));
+  return std::make_shared<GPUSharedTextureMemory>(
+      _instance, std::move(memory), std::move(label),
+      std::move(descriptor->source));
 }
 
 std::shared_ptr<GPUSharedFence> GPUDevice::importSharedFence(
@@ -397,7 +559,8 @@ std::shared_ptr<GPUSharedFence> GPUDevice::importSharedFence(
         "GPUDevice::importSharedFence(): ImportSharedFence returned null - is "
         "the matching 'shared-fence-*' feature enabled on the device?");
   }
-  return std::make_shared<GPUSharedFence>(std::move(fence), std::move(label));
+  return std::make_shared<GPUSharedFence>(_instance, std::move(fence),
+                                          std::move(label));
 }
 
 async::AsyncTaskHandle GPUDevice::createComputePipelineAsync(
@@ -418,32 +581,32 @@ async::AsyncTaskHandle GPUDevice::createComputePipelineAsync(
   // thread that requested it (see GPUBuffer::mapAsync).
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
-  return context->postTask([device = _instance, desc, descriptor,
-                            pipelineHolder](
-                               const async::AsyncTaskHandle::ResolveFunction
-                                   &resolve,
-                               const async::AsyncTaskHandle::RejectFunction
-                                   &reject) {
-    (void)descriptor;
-    device.CreateComputePipelineAsync(
-        &desc, wgpu::CallbackMode::AllowProcessEvents,
-        [pipelineHolder, resolve,
-         reject](wgpu::CreatePipelineAsyncStatus status,
-                 wgpu::ComputePipeline pipeline, wgpu::StringView msg) {
-          if (status == wgpu::CreatePipelineAsyncStatus::Success && pipeline) {
-            pipelineHolder->_instance = pipeline;
-            resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
-              return JSIConverter<std::shared_ptr<GPUComputePipeline>>::toJSI(
-                  runtime, pipelineHolder);
+  return context->postTask(
+      [device = _instance, desc, descriptor,
+       pipelineHolder](const async::AsyncTaskHandle::ResolveFunction &resolve,
+                       const async::AsyncTaskHandle::RejectFunction &) {
+        (void)descriptor;
+        return device.CreateComputePipelineAsync(
+            &desc, wgpu::CallbackMode::AllowSpontaneous,
+            [pipelineHolder, resolve](wgpu::CreatePipelineAsyncStatus status,
+                                      wgpu::ComputePipeline pipeline,
+                                      wgpu::StringView msg) {
+              if (status == wgpu::CreatePipelineAsyncStatus::Success &&
+                  pipeline) {
+                pipelineHolder->_instance = pipeline;
+                resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
+                  return JSIConverter<std::shared_ptr<GPUComputePipeline>>::
+                      toJSI(runtime, pipelineHolder);
+                });
+              } else {
+                std::string error = msg.length
+                                        ? std::string(msg.data, msg.length)
+                                        : "Failed to create compute pipeline";
+                rejectWithPipelineError(resolve, status, std::move(error));
+              }
             });
-          } else {
-            std::string error = msg.length
-                                    ? std::string(msg.data, msg.length)
-                                    : "Failed to create compute pipeline";
-            reject(std::move(error));
-          }
-        });
-  });
+      },
+      _ticker);
 }
 
 async::AsyncTaskHandle GPUDevice::createRenderPipelineAsync(
@@ -465,31 +628,32 @@ async::AsyncTaskHandle GPUDevice::createRenderPipelineAsync(
   // thread that requested it (see GPUBuffer::mapAsync).
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
-  return context->postTask([device = _instance, desc, descriptor,
-                            pipelineHolder](
-                               const async::AsyncTaskHandle::ResolveFunction
-                                   &resolve,
-                               const async::AsyncTaskHandle::RejectFunction
-                                   &reject) {
-    (void)descriptor;
-    device.CreateRenderPipelineAsync(
-        &desc, wgpu::CallbackMode::AllowProcessEvents,
-        [pipelineHolder, resolve,
-         reject](wgpu::CreatePipelineAsyncStatus status,
-                 wgpu::RenderPipeline pipeline, wgpu::StringView msg) {
-          if (status == wgpu::CreatePipelineAsyncStatus::Success && pipeline) {
-            pipelineHolder->_instance = pipeline;
-            resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
-              return JSIConverter<std::shared_ptr<GPURenderPipeline>>::toJSI(
-                  runtime, pipelineHolder);
+  return context->postTask(
+      [device = _instance, desc, descriptor,
+       pipelineHolder](const async::AsyncTaskHandle::ResolveFunction &resolve,
+                       const async::AsyncTaskHandle::RejectFunction &) {
+        (void)descriptor;
+        return device.CreateRenderPipelineAsync(
+            &desc, wgpu::CallbackMode::AllowSpontaneous,
+            [pipelineHolder, resolve](wgpu::CreatePipelineAsyncStatus status,
+                                      wgpu::RenderPipeline pipeline,
+                                      wgpu::StringView msg) {
+              if (status == wgpu::CreatePipelineAsyncStatus::Success &&
+                  pipeline) {
+                pipelineHolder->_instance = pipeline;
+                resolve([pipelineHolder](jsi::Runtime &runtime) mutable {
+                  return JSIConverter<std::shared_ptr<GPURenderPipeline>>::
+                      toJSI(runtime, pipelineHolder);
+                });
+              } else {
+                std::string error = msg.length
+                                        ? std::string(msg.data, msg.length)
+                                        : "Failed to create render pipeline";
+                rejectWithPipelineError(resolve, status, std::move(error));
+              }
             });
-          } else {
-            std::string error = msg.length ? std::string(msg.data, msg.length)
-                                           : "Failed to create render pipeline";
-            reject(std::move(error));
-          }
-        });
-  });
+      },
+      _ticker);
 }
 
 void GPUDevice::pushErrorScope(wgpu::ErrorFilter filter) {
@@ -508,8 +672,8 @@ async::AsyncTaskHandle GPUDevice::popErrorScope(jsi::Runtime &runtime) {
                                    &resolve,
                                const async::AsyncTaskHandle::RejectFunction
                                    &reject) {
-    device.PopErrorScope(
-        wgpu::CallbackMode::AllowProcessEvents,
+    return device.PopErrorScope(
+        wgpu::CallbackMode::AllowSpontaneous,
         [resolve, reject](wgpu::PopErrorScopeStatus status,
                           wgpu::ErrorType type, wgpu::StringView message) {
           if (status == wgpu::PopErrorScopeStatus::Error ||
@@ -564,15 +728,11 @@ std::unordered_set<std::string> GPUDevice::getFeatures() {
   wgpu::SupportedFeatures supportedFeatures;
   _instance.GetFeatures(&supportedFeatures);
   std::unordered_set<std::string> result;
-  std::unordered_set<wgpu::FeatureName> enabled;
   for (size_t i = 0; i < supportedFeatures.featureCount; ++i) {
-    auto feature = supportedFeatures.features[i];
-    enabled.insert(feature);
     std::string name;
-    convertEnumToJSUnion(feature, &name);
+    convertEnumToJSUnion(supportedFeatures.features[i], &name);
     result.insert(name);
   }
-  maybeSynthesizeRnNativeTextureFeature(enabled, result);
   return result;
 }
 
@@ -626,12 +786,12 @@ jsi::Value GPUDevice::getLost(jsi::Runtime &runtime,
                          *capturedResolve);
 
     // Register a WEAK reference so notifyDeviceLost() can settle the promise
-    // if it is still alive. Only wired for the device's own runtime when a
-    // CallInvoker exists (main JS runtime): spontaneous events are delivered
-    // through that invoker. A promise created on another runtime stays
-    // pending, matching the previous best-effort behavior.
+    // if it is still alive, on the thread of the runtime that read it,
+    // through that runtime's context (see RuntimeContext::post).
     bool settledMeanwhile = false;
-    if (_async && _async->callInvoker() && &runtime == &_async->runtime()) {
+    if (_async) {
+      auto context =
+          async::RuntimeContext::getOrCreate(runtime, _async->instance());
       std::lock_guard<std::mutex> lock(_lostMutex);
       if (_lostSettled) {
         // The device was lost between the check above and now.
@@ -639,7 +799,7 @@ jsi::Value GPUDevice::getLost(jsi::Runtime &runtime,
         settledInfo = _lostInfo;
       } else {
         _lostPromises.push_back(
-            PendingLostPromise{&runtime, jsi::WeakObject(runtime, promiseObj)});
+            PendingLostPromise{jsi::WeakObject(runtime, promiseObj), context});
       }
     }
     if (settledMeanwhile) {
@@ -655,48 +815,123 @@ jsi::Value GPUDevice::getLost(jsi::Runtime &runtime,
   defineHiddenProperty(runtime, wrapper, kLostPromiseProp, promiseValue);
   return promiseValue;
 }
-void GPUDevice::addEventListener(std::string type, jsi::Function callback) {
-  auto funcPtr = std::make_shared<jsi::Function>(std::move(callback));
-  _eventListeners[type].push_back(funcPtr);
+void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
+                                 jsi::Function callback) {
+  // The context belongs to the runtime that requested the device, even
+  // while another runtime is unboxing the same device on a different thread.
+  if (&runtime != &_async->runtime()) {
+    if (!_warnedForeignListener.exchange(true)) {
+      try {
+        Logger::warnToJavascriptConsole(
+            runtime,
+            "[WebGPU] GPUDevice.addEventListener(\"" + type +
+                "\") was called on a runtime other than the one the device "
+                "was created on: device events are only delivered there, so "
+                "this listener will never be called. Add it on the runtime "
+                "that created the device.");
+      } catch (const jsi::JSIException &) {
+        // A runtime without a console (a bare worklet runtime).
+      }
+    }
+    return;
+  }
+  std::lock_guard<std::mutex> lock(_listenersMutex);
+  auto &listeners = _eventListeners[type];
+  for (const auto &listener : listeners) {
+    if (jsi::Object::strictEquals(runtime, *listener, callback)) {
+      return;
+    }
+  }
+  listeners.push_back(std::make_shared<jsi::Function>(std::move(callback)));
 }
 
-void GPUDevice::removeEventListener(std::string type, jsi::Function callback) {
-  // Note: Since jsi::Function doesn't support equality comparison,
-  // we cannot reliably remove a specific listener. This is a no-op.
-  // Most use cases (like BabylonJS) only need addEventListener to work.
-  (void)type;
-  (void)callback;
+void GPUDevice::removeEventListener(jsi::Runtime &runtime,
+                                    const std::string &type,
+                                    const jsi::Function &callback) {
+  // Every listener is a function of the creation runtime (see
+  // addEventListener): another runtime has none to remove.
+  if (&runtime != &_async->runtime()) {
+    return;
+  }
+  // Released after the lock.
+  std::shared_ptr<jsi::Function> removed;
+  {
+    std::lock_guard<std::mutex> lock(_listenersMutex);
+    auto it = _eventListeners.find(type);
+    if (it == _eventListeners.end()) {
+      return;
+    }
+    auto &listeners = it->second;
+    for (auto listener = listeners.begin(); listener != listeners.end();
+         ++listener) {
+      if (jsi::Object::strictEquals(runtime, **listener, callback)) {
+        removed = std::move(*listener);
+        listeners.erase(listener);
+        break;
+      }
+    }
+  }
+}
+
+GPUDevice::MemoryUsage GPUDevice::getMemoryUsage() {
+  // Both lock the device around the read when it synchronizes itself (the
+  // default), and expect the thread of its runtime otherwise.
+  const auto estimate =
+      dawn::native::ComputeEstimatedMemoryUsageInfo(_instance.Get());
+  const auto allocator = dawn::native::GetAllocatorMemoryInfo(_instance.Get());
+  MemoryUsage usage;
+  usage.textures = estimate.texturesUsage;
+  usage.buffers = estimate.buffersUsage;
+  usage.msaaTextures = estimate.msaaTexturesUsage;
+  usage.depthStencilTextures = estimate.depthStencilTexturesUsage;
+  usage.allocated = allocator.totalAllocatedMemory;
+  usage.used = allocator.totalUsedMemory;
+  return usage;
 }
 
 void GPUDevice::notifyUncapturedError(wgpu::ErrorType type,
                                       std::string message) {
-  // Dawn can surface an uncaptured error from any ProcessEvents pump (a worklet
-  // runtime sharing this instance may pump it on the wrong thread). Marshal to
-  // the owning runtime's JS thread via its CallInvoker before touching JSI. The
-  // invoker is wired only for the main JS runtime, so a device created on a
-  // worklet runtime does not deliver uncaptured errors to JS (best-effort; see
-  // README "Threading model").
-  auto invoker = _async ? _async->callInvoker() : nullptr;
-  if (!invoker) {
+  // Dawn reports an uncaptured error from whichever thread detects it. The
+  // listeners run on the thread of the runtime the device was created on,
+  // through its context (see RuntimeContext::post).
+  if (!_async) {
     return;
   }
   auto self = shared_from_this();
-  invoker->invokeAsync([self, type, message = std::move(message)]() mutable {
-    self->deliverUncapturedError(type, std::move(message));
-  });
+  _async->post(
+      [self, type, message = std::move(message)](jsi::Runtime &runtime) {
+        self->deliverUncapturedError(runtime, type, message);
+      });
 }
 
-void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
-                                       std::string message) {
-  auto it = _eventListeners.find("uncapturederror");
-  if (it == _eventListeners.end() || it->second.empty()) {
+void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
+                                       wgpu::ErrorType type,
+                                       const std::string &message) {
+  // The listeners as they are now, copied out of the lock: a listener may add
+  // or remove listeners, itself included. All are functions of this runtime
+  // (see addEventListener).
+  std::vector<std::shared_ptr<jsi::Function>> listeners;
+  {
+    std::lock_guard<std::mutex> lock(_listenersMutex);
+    auto it = _eventListeners.find("uncapturederror");
+    if (it != _eventListeners.end()) {
+      listeners = it->second;
+    }
+  }
+  if (listeners.empty()) {
     return;
   }
-
-  auto runtime = getCreationRuntime();
-  if (runtime == nullptr) {
-    return;
-  }
+  // Whether a listener still listens: one removed by a listener called before
+  // it is not called, as on an EventTarget.
+  const auto listens = [this](const std::shared_ptr<jsi::Function> &callback) {
+    std::lock_guard<std::mutex> lock(_listenersMutex);
+    auto it = _eventListeners.find("uncapturederror");
+    if (it == _eventListeners.end()) {
+      return false;
+    }
+    return std::find(it->second.begin(), it->second.end(), callback) !=
+           it->second.end();
+  };
 
   // Create the appropriate error object based on type
   GPUErrorVariant error;
@@ -717,13 +952,16 @@ void GPUDevice::deliverUncapturedError(wgpu::ErrorType type,
   // Create the event object
   auto event = std::make_shared<GPUUncapturedErrorEvent>(std::move(error));
   auto eventValue =
-      JSIConverter<std::shared_ptr<GPUUncapturedErrorEvent>>::toJSI(*runtime,
+      JSIConverter<std::shared_ptr<GPUUncapturedErrorEvent>>::toJSI(runtime,
                                                                     event);
 
   // Call all registered listeners
-  for (const auto &listener : it->second) {
+  for (const auto &listener : listeners) {
+    if (!listens(listener)) {
+      continue;
+    }
     try {
-      listener->call(*runtime, eventValue);
+      listener->call(runtime, eventValue);
     } catch (const std::exception &e) {
       // Log but don't throw - we don't want one listener to break others
       fprintf(stderr, "Error in uncapturederror listener: %s\n", e.what());

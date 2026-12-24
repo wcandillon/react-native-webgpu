@@ -1,6 +1,4 @@
-!packages/webgpu/scripts/build
 # Yarn
-.package/.yarn/*
 .yarn/*
 !.yarn/patches
 !.yarn/plugins
@@ -59,19 +57,8 @@ buck-out/
 
 # Build
 dist
-package/lib
 .vscode
 *.tgz
-
-
-# Externals
-packages/webgpu/libs
-packages/webgpu/cpp/dawn/
-packages/webgpu/cpp/webgpu/
-packages/webgpu/lib
-!packages/webgpu/scripts/build
-artifacts/
-
 
 # Cocoapods
 #
@@ -79,4 +66,15 @@ apps/example/**/Pods
 # Ruby
 apps/vendor/
 
+# Swift Package Manager
+.swiftpm/
+Package.resolved
+
 .turbo
+
+# Prepared release inputs and local Apple SDK overrides
+packages/webgpu/cpp/dawn/include/
+packages/webgpu/libs/
+
+# Copied from the root before packing (see prepack)
+packages/webgpu/README.md

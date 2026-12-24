@@ -4,61 +4,142 @@ description: Native interop extensions to GPUDevice and the WebGPU globals.
 ---
 
 React Native WebGPU adds a handful of native extensions on top of the WebGPU spec.
+The first ones import [native buffers](/api/native-buffer) (video frames, camera frames and buffers you render into); the [Native Buffers guide](/docs/getting-started/native-buffers) explains which one to pick and how they fit together.
 
 ## importSharedTextureMemory
 
-Imports a native buffer (IOSurface / AHardwareBuffer) for zero-copy sampling.
-Native texture import requires `"rnwebgpu/native-texture"` in `requiredFeatures`.
+Imports a [native buffer](/api/native-buffer#nativebuffer) into the device as Dawn's shared texture memory, for zero-copy sampling and rendering.
+Nothing has to be requested: `requestDevice()` enables the Dawn features behind native buffers whenever the adapter supports them (see [Devices](/docs/getting-started/native-buffers#devices)).
 
 ```tsx twoslash
-import type { NativeVideoFrame } from "react-native-webgpu";
-declare const adapter: GPUAdapter;
-declare const frame: NativeVideoFrame;
+import type { NativeBuffer } from "react-native-webgpu";
+declare const device: GPUDevice;
+declare const frame: NativeBuffer;
+declare function draw(texture: GPUTexture): void;
 // ---cut---
-const device = await adapter.requestDevice({
-  requiredFeatures: ["rnwebgpu/native-texture" as GPUFeatureName],
-});
-
-// frame from createVideoPlayer(..., "bgra8") or Vision Camera
 const memory = device.importSharedTextureMemory({
-  handle: frame.handle,
+  source: frame,
   label: "camera-frame",
 });
-
+// Every usage the buffer allows, unless a descriptor says otherwise
 const texture = memory.createTexture();
 
-memory.beginAccess(texture, /* initialized */ true);
-// sample texture in render pass…
-memory.endAccess(texture);
+// true: the buffer holds pixels to keep (a frame a producer wrote)
+memory.beginAccess(texture, true);
+draw(texture); // ... queue.submit() ...
+const { fences } = memory.endAccess(texture);
+fences.forEach(({ fence }) => fence.destroy()); // or hand them on
 
 texture.destroy();
+memory.destroy();
 frame.release();
 ```
 
-Use `beginAccess(texture, true)` when the producer has already written pixels (typical for video/camera).
+A texture of the memory is used only between `beginAccess()` and `endAccess()`. Pass `initialized: true` when the buffer holds pixels to keep, as for a video or camera frame, and `false` for a buffer you are about to overwrite.
+`endAccess()` returns the fences that signal once the GPU work of the access is done: pass them to whoever uses the buffer next, such as [`NativeBufferView`](/api/native-buffer#nativebufferview)'s `present()`, or destroy them.
+
+Dawn holds its own reference on the imported buffer, and the textures created from the memory remember the buffer's color space, which [`importExternalTexture({ source: texture })`](#importing-a-buffer-once) needs to sample a YUV buffer.
+Instead of `source`, the descriptor can take `handle`, the raw pointer of a buffer (an `IOSurfaceRef` or an `AHardwareBuffer*`) as a `BigInt`; the caller then keeps the buffer alive, and a YUV buffer falls back to the platform's color space.
+
+`memory.destroy()` releases the import right away rather than when the object is garbage collected, which can take a while on a runtime importing a frame per vsync. End the access and destroy the textures created from it first: destroying during an access is a validation error, and so is using the memory afterwards.
 
 ## importSharedFence
 
 Import native GPU sync fences for producer/consumer handoff:
 
-```tsx
-// Producer side: export a fence after GPU work
-const exported = sharedFence.export();
+```tsx twoslash
+import type {
+  GPUSharedFenceExportInfo,
+  GPUSharedFenceType,
+  GPUSharedTextureMemory,
+  NativeBuffer,
+} from "react-native-webgpu";
+declare const device: GPUDevice;
+declare const memory: GPUSharedTextureMemory;
+declare const texture: GPUTexture;
+declare const frame: NativeBuffer;
+declare const ready: GPUSharedFenceExportInfo;
+// A native module of yours: waits for the fence, releases the frame and
+// closes the handle.
+declare function releaseFrameWhenSignaled(
+  frame: NativeBuffer,
+  type: GPUSharedFenceType,
+  handle: bigint,
+  signaledValue: bigint,
+): void;
+// ---cut---
+// Wait for the producer's GPU work before using the texture
+const fence = device.importSharedFence({ ...ready, label: "frame-ready" });
+// 1n for a sync fd, the event value for an MTLSharedEvent
+memory.beginAccess(texture, true, [{ fence, signaledValue: 1n }]);
+// beginAccess() keeps its own reference: release the fence right away
+fence.destroy();
 
-// Consumer side: import on another device or queue
-const imported = device.importSharedFence({
-  handle: exported.handle,
-  label: "frame-ready",
-});
+// … render using texture …
 
-// Wait for producer before sampling imported texture
-imported.wait(0);
-// … render using imported texture …
-imported.signal(0);
-imported.destroy();
+// Each fence signals once that GPU work is done. Export it only to hand it to
+// native code: the handle is a duplicate that code has to close, and there is
+// no JS API to close one. With no consumer, just destroy the fence.
+const { fences } = memory.endAccess(texture);
+for (const { fence: done, signaledValue } of fences) {
+  const { type, handle } = done.export();
+  releaseFrameWhenSignaled(frame, type, handle, signaledValue);
+  done.destroy();
+}
 ```
 
-See `packages/webgpu/src/__tests__/SharedFence.spec.ts` for a full producer/consumer test.
+`destroy()` releases a fence and its native handle right away rather than when the object is garbage collected. An exported handle is a duplicate, so it stays valid; using the fence afterwards is a validation error, and `export()` then throws.
+
+## Importing a buffer once
+
+A decoder or a camera cycles through the same few buffers, but `importExternalTexture({ source: frame })` imports the buffer again on every frame.
+Import each buffer once with `importSharedTextureMemory()` instead, build its external texture once with `importExternalTexture({ source: texture })`, and bracket each frame with the memory's `beginAccess()` / `endAccess()`:
+
+```tsx twoslash
+import type { NativeBuffer } from "react-native-webgpu";
+declare const device: GPUDevice;
+declare const frame: NativeBuffer;
+declare function draw(externalTexture: GPUExternalTexture): void;
+interface Imported {
+  memory: GPUSharedTextureMemory;
+  texture: GPUTexture;
+  externalTexture: GPUExternalTexture;
+}
+declare const imports: Map<bigint, Imported>;
+// ---cut---
+// Once per buffer, keyed by the buffer
+let imported = imports.get(frame.handle);
+if (!imported) {
+  const memory = device.importSharedTextureMemory({ source: frame });
+  const texture = memory.createTexture();
+  // Color conversion included; valid for every frame of this buffer
+  const externalTexture = device.importExternalTexture({ source: texture });
+  imported = { memory, texture, externalTexture };
+  imports.set(frame.handle, imported);
+}
+
+// Per frame: wait for the producer's fence, draw, end the access
+const { memory, texture, externalTexture } = imported;
+const waits = [];
+if (frame.acquireFenceFd !== null) {
+  const ready = device.importSharedFence({
+    type: "sync-fd",
+    handle: frame.acquireFenceFd,
+  });
+  waits.push({ fence: ready, signaledValue: 1n });
+}
+memory.beginAccess(texture, true, waits);
+waits.forEach(({ fence }) => fence.destroy());
+draw(externalTexture); // ... queue.submit() ...
+const { fences } = memory.endAccess(texture);
+fences.forEach(({ fence }) => fence.destroy()); // or export() them for the producer
+```
+
+An external texture built over a texture of a shared memory does not open an access of its own: sample it only between the memory's `beginAccess()` and `endAccess()`.
+Its descriptor is the same as with a frame as the source (`colorSpace`, `rotation`, `mirrored`, plus `sourceColorSpace`, `cropOrigin` and `cropSize`, see below).
+When the producer drops the buffer, destroy the external texture, the texture and the memory, in that order.
+
+On Android, a buffer from another library (wrapped with `createNativeBufferFromPointer`) carries no color metadata, so the conversion assumes what the platform reports for the buffer, BT.601 limited range by default. When you know how the buffer is encoded, pass its color space as `colorSpace` to `createNativeBufferFromPointer`, or as `sourceColorSpace` here.
 
 ## dawnToggles
 
@@ -78,11 +159,15 @@ const device = await adapter.requestDevice({
 
 <auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GPUDawnTogglesDescriptor" />
 
+On Android, the `ignore_imported_ahardwarebuffer_vulkan_image_size` toggle is enabled by default, so native buffers import on every driver. Pass it in `disabledToggles` to turn it off.
+
+On iOS and tvOS, the `metal_suspend_submissions_in_background` toggle is enabled by default, so GPU work submitted while the app is in the background is held rather than refused (see [Background GPU work on iOS](/docs/getting-started/native-api#background-gpu-work-on-ios)). Pass it in `disabledToggles` to turn it off: the device is then lost over the first refused command buffer.
+
 ## implicitDeviceSynchronization
 
-Dawn's [`implicit-device-synchronization`](https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/dawn/features/implicit_device_synchronization.md) feature is requested by default by `requestDevice()`, so a device created on the JS thread can be used from the UI thread or a dedicated worklet runtime (see [Threading model](/docs/getting-started/native-api#threading-model)). Dawn wraps the device and child-object entry points in a per-device mutex; command encoding is not covered, so a `GPUCommandEncoder` must stay on the thread that created it.
+By default, `requestDevice()` enables Dawn's [`implicit-device-synchronization`](https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/dawn/features/implicit_device_synchronization.md) feature, which lets a device created on the JS thread be used from the UI thread or a dedicated worklet runtime (see [Thread safety](/docs/integrations/worklets#thread-safety)).
 
-Set `implicitDeviceSynchronization: false` on the device descriptor to opt out and skip the per-call locking. Only do this for a device that is never touched from another runtime. The flag is a non-standard extension and is ignored on the web.
+Set `implicitDeviceSynchronization: false` on the device descriptor to opt out and skip the locking. Only do this for a device that is never touched from another runtime. The flag is a non-standard extension and is ignored on the web.
 
 ```tsx twoslash
 import type { RNCanvasContext } from "react-native-webgpu";
@@ -100,15 +185,18 @@ The flag only controls the default injection: listing `"implicit-device-synchron
 
 | Field / Method | Description |
 | -------------- | ----------- |
+| `source` | A [`NativeBuffer`](/api/native-buffer#nativebuffer), or a texture of a [`GPUSharedTextureMemory`](#importing-a-buffer-once), instead of the web's `HTMLVideoElement` / `VideoFrame` |
 | `rotation` | 0, 90, 180, or 270 degrees (camera orientation) |
 | `mirrored` | Horizontal flip for front camera |
-| `destroy()` | Release native surface access after the `queue.submit()` that sampled it |
+| `sourceColorSpace` | Overrides the members of the frame's own color space (`matrix`, `range`, `primaries`, `transfer`), for a buffer that carries none |
+| `cropOrigin`, `cropSize` | The part of the frame the external texture shows, the whole frame by default |
+| `destroy()` | Release the access to the frame after the `queue.submit()` that sampled it |
 
 Usage with `importExternalTexture` (NV12 camera/video):
 
 ```tsx
 const externalTexture = device.importExternalTexture({
-  source: nativeVideoFrame,
+  source: frame,
 });
 
 // Read orientation metadata in bind group / shader setup
@@ -116,8 +204,94 @@ console.log(externalTexture.rotation, externalTexture.mirrored);
 
 // After submit that sampled the texture:
 externalTexture.destroy();
-nativeVideoFrame.release();
+frame.release();
 ```
+
+On Android, a YUV frame (what the video decoder and the camera produce) needs the `opaque-ycbcr-android-for-external-texture` device feature. `requestDevice()` enables it whenever the adapter supports it; a device created by another library and wrapped with [`importDevice()`](/docs/getting-started/native-api#importing-an-external-device) has to request it itself, as react-native-skia's does. The same applies to `copyExternalImageToTexture()` with a native frame.
+
+`textureSampleBaseClampToEdge` returns RGB on both platforms, as on the web: the external texture converts a YUV frame while sampling, with the color space of the frame (its YCbCr matrix, range, primaries and transfer function). A video player's frames carry it. A buffer without one (a camera frame) falls back to what the platform reports for it, then to BT.709 limited range on Apple platforms and BT.601 limited range on Android; `sourceColorSpace` overrides either. The spec's `colorSpace` member selects the color space of the result, `"srgb"` (the default) or `"display-p3"`.
+
+## copyExternalImageToTexture with a native frame
+
+`queue.copyExternalImageToTexture()` also accepts a [`NativeBuffer`](/api/native-buffer#nativebuffer) as its source, the way the web API accepts a `VideoFrame`.
+The frame is rendered into the destination on the GPU through an external texture, so YUV frames come out as RGB, and the non-spec `rotation` and `mirrored` options of `importExternalTexture` apply.
+The destination needs `GPUTextureUsage.RENDER_ATTACHMENT` and an `rgba8unorm`, `bgra8unorm` (or `-srgb`), `rgba16float` or `rgb10a2unorm` format; the frame can be released as soon as the call returns.
+
+```tsx twoslash
+import type { NativeBuffer } from "react-native-webgpu";
+declare const device: GPUDevice;
+declare const frame: NativeBuffer;
+declare const rotation: 0 | 90 | 180 | 270;
+// ---cut---
+const texture = device.createTexture({
+  size: [frame.width, frame.height],
+  format: "rgba8unorm",
+  usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+});
+device.queue.copyExternalImageToTexture(
+  { source: frame, rotation },
+  { texture },
+  [frame.width, frame.height],
+);
+frame.release();
+```
+
+`origin`, `flipY` and the copy size work as on the web, in the upright frame: a frame rotated by 90 or 270 degrees has its width and height swapped.
+This is the path to hand a video or camera frame to a library that samples regular textures, such as [React Native Skia](/docs/integrations/react-native-skia#video-and-camera-frames); a shader of your own can sample the frame directly with `importExternalTexture()` and skip the copy.
+
+<auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GPUCopyExternalNativeFrameSourceInfo" />
+
+## GPUAdapterInfo extensions
+
+`adapter.info` and `device.adapterInfo` have four members that are not in the WebGPU specification.
+They are the ones Chromium exposes under its "WebGPU Developer Features" flag, with the same names and the same values, so code that reads them also runs in Chrome with the flag on.
+
+| Member | Description |
+| ------ | ----------- |
+| `backend` | The graphics API Dawn runs on: `"metal"` on Apple platforms, `"vulkan"` on Android |
+| `type` | `"discrete GPU"`, `"integrated GPU"`, `"CPU"` (a software adapter, for which `isFallbackAdapter` is true) or `"unknown"` |
+| `vkDriverVersion` | The version of the Vulkan driver, as the driver encodes it; `null` on Metal |
+| `memoryHeaps` | The memory heaps of the adapter, each with its `size` in bytes and its `properties`; empty on iOS |
+
+```tsx twoslash
+import type { RNCanvasContext } from "react-native-webgpu";
+declare const adapter: GPUAdapter;
+// ---cut---
+const { device, description, backend, type, vkDriverVersion } = adapter.info;
+console.log(`${device} (${description}), ${type} on ${backend}`);
+```
+
+They are meant for bug reports: with `vendor`, `architecture`, `device` and `description`, they tell which GPU and which driver a problem comes from.
+The standard `subgroupMinSize` and `subgroupMaxSize` are there too.
+
+<auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GPUMemoryHeapInfo" />
+
+## getGpuMemory
+
+Returns Dawn's estimates for live textures and buffers in bytes, plus allocator totals on Vulkan.
+You can log these values when the app gets a memory warning, runs out of memory or loses a device.
+
+```tsx twoslash
+import { getGpuMemory } from "react-native-webgpu";
+declare const device: GPUDevice;
+// ---cut---
+const memory = getGpuMemory(device);
+if (memory) {
+  console.log(`textures: ${memory.textures}, buffers: ${memory.buffers}`);
+}
+```
+
+The texture estimate excludes [native buffer](/api/native-buffer) wrappers and transient attachments.
+For 3D textures, Dawn currently counts only one depth slice per mip level, so it can substantially underestimate their size.
+For example, a 64 × 64 × 64 `rgba8unorm` texture with one mip level contributes 16 KiB even though its texels occupy 1 MiB.
+
+Device loss can leave textures and buffers alive. After `device.destroy()`, their totals drop to zero, but the Vulkan allocator can still report reserved memory in `allocated`.
+
+Dawn walks every texture and buffer of the device to answer, so this is for an occasional reading, not for every frame.
+You can call it on the main JS runtime or in a worklet that uses the device.
+It works on a device wrapped with [`importDevice()`](/docs/getting-started/native-api#importing-an-external-device), and returns `null` on the web, where the browser does not tell.
+
+<auto-type-table path="../../../../packages/webgpu/src/types.ts" name="GpuMemory" />
 
 ## createImageBitmap
 

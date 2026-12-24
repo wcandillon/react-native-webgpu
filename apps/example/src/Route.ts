@@ -28,6 +28,7 @@ export type Routes = {
   CanvasAPI: undefined;
   ComputeToys: undefined;
   Reanimated: undefined;
+  FramePacing: undefined;
   Diagnostics: undefined;
   AsyncStarvation: undefined;
   DeviceLostHang: undefined;
@@ -39,9 +40,13 @@ export type Routes = {
   BackgroundDetach: undefined;
   SurfaceChurn: undefined;
   TransparencyMode: undefined;
+  DeviceDestroyBeforeDetach: undefined;
   StorageBufferVertices: undefined;
   SharedTextureMemory: undefined;
   ImportExternalTexture: undefined;
   VisionCamera: undefined;
   SixteenBitTextures: undefined;
+  ViewSnapshot: undefined;
+  NativeBufferView: undefined;
+  IconBenchmark: undefined;
 };
