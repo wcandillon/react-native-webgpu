@@ -54,6 +54,7 @@ import { SharedTextureMemory } from "./SharedTextureMemory";
 import { ImportExternalTexture } from "./ImportExternalTexture";
 import { VisionCamera } from "./VisionCamera";
 import { SixteenBitTextures } from "./SixteenBitTextures";
+import { PresentModeExample } from "./PresentMode";
 import { ViewSnapshot } from "./ViewSnapshot";
 import { NativeBufferView } from "./NativeBufferView";
 // TODO: Restore this demo when Skia supports SDK-based Dawn preparation.
@@ -73,6 +74,7 @@ const linking: LinkingOptions<Routes> = {
       Home: "",
       HelloTriangle: "hello-triangle",
       HelloTriangleMSAA: "hello-triangle-msaa",
+      PresentMode: "present-mode",
       ImageBlur: "image-blur",
       ComputeToys: "compute-toys",
       ThreeJS: "three-js",
@@ -149,6 +151,11 @@ function App() {
           <Stack.Screen
             name="HelloTriangleMSAA"
             component={HelloTriangleMSAA}
+          />
+          <Stack.Screen
+            name="PresentMode"
+            component={PresentModeExample}
+            options={{ title: "Present Modes" }}
           />
           <Stack.Screen name="ImageBlur" component={ImageBlur} />
           <Stack.Screen name="ComputeToys" component={ComputeToys} />

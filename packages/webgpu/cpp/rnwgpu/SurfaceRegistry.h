@@ -281,7 +281,6 @@ public:
     // not been laid out yet (0x0) configures instead of erroring.
     _config.width = std::max(1, _width);
     _config.height = std::max(1, _height);
-    _config.presentMode = wgpu::PresentMode::Fifo;
     _texture = nullptr;
     _frameEpoch++;
     if (_releaseSurfaceOnUnconfigure && !_surface && _nativeSurface) {
@@ -489,6 +488,14 @@ public:
     return _config;
   }
 
+  // The present mode the attached surface turned down since the last call, or
+  // Undefined. The surface then runs in FIFO, the one mode every surface has.
+  // Surfaces attach asynchronously, so configure() often cannot know yet: the
+  // context polls this at the frame start too, to warn from JS.
+  wgpu::PresentMode takeRejectedPresentMode() {
+    return _rejectedPresentMode.exchange(wgpu::PresentMode::Undefined);
+  }
+
   CanvasStats getStats() const {
     std::shared_lock<std::shared_mutex> lock(_mutex);
     CanvasStats stats{canvasTimeMs(), _frames};
@@ -669,11 +676,29 @@ private:
       }
     }
 #endif
-    _surface.Configure(&config);
+    wgpu::SurfaceConfiguration supported = config;
+    if (!supportsPresentModeLocked(config)) {
+      _rejectedPresentMode = config.presentMode;
+      supported.presentMode = wgpu::PresentMode::Fifo;
+    }
+    _surface.Configure(&supported);
 #if defined(__ANDROID__)
     // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
     _surfaceDevice = config.device;
 #endif
+  }
+
+  bool supportsPresentModeLocked(const wgpu::SurfaceConfiguration &config) {
+    if (config.presentMode == wgpu::PresentMode::Fifo) {
+      return true;
+    }
+    wgpu::SurfaceCapabilities capabilities;
+    if (_surface.GetCapabilities(config.device.GetAdapter(), &capabilities) !=
+        wgpu::Status::Success) {
+      return false;
+    }
+    const auto *end = capabilities.presentModes + capabilities.presentModeCount;
+    return std::find(capabilities.presentModes, end, config.presentMode) != end;
   }
 
   // Replace _surface with a new, unconfigured surface for the same native
@@ -715,6 +740,8 @@ private:
   void *_nativeSurface = nullptr;
   wgpu::Surface _surface = nullptr;
   NativeSurfaceReleaser _releaser;
+  std::atomic<wgpu::PresentMode> _rejectedPresentMode{
+      wgpu::PresentMode::Undefined};
   // Offscreen fallback drawing buffer.
   wgpu::Texture _texture = nullptr;
   bool _offscreenAcquired = false;

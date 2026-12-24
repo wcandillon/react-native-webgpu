@@ -57,8 +57,8 @@ public:
                              &GPUCanvasContext::configure);
     installMethod(runtime, prototype, "unconfigure",
                   &GPUCanvasContext::unconfigure);
-    installMethod(runtime, prototype, "getCurrentTexture",
-                  &GPUCanvasContext::getCurrentTexture);
+    installMethodWithRuntime(runtime, prototype, "getCurrentTexture",
+                             &GPUCanvasContext::getCurrentTexture);
     installMethod(runtime, prototype, "present", &GPUCanvasContext::present);
   }
 
@@ -67,7 +67,7 @@ public:
   void configure(jsi::Runtime &runtime,
                  std::shared_ptr<GPUCanvasConfiguration> configuration);
   void unconfigure();
-  std::shared_ptr<GPUTexture> getCurrentTexture();
+  std::shared_ptr<GPUTexture> getCurrentTexture(jsi::Runtime &runtime);
   // Present is explicit on every runtime (main JS, Reanimated UI, and dedicated
   // worklet runtimes). It runs synchronously on the calling thread, preserving
   // Dawn surface thread-affinity; frames rendered offscreen (no surface
@@ -76,6 +76,8 @@ public:
   void present();
 
 private:
+  void warnRejectedPresentMode(jsi::Runtime &runtime);
+
   std::shared_ptr<Canvas> _canvas;
   std::shared_ptr<SurfaceInfo> _surfaceInfo;
   std::shared_ptr<GPU> _gpu;
@@ -88,6 +90,8 @@ private:
   // Whether configure() already warned that its colorSpace or toneMapping
   // differs from the Canvas props the layer was tagged with (Apple only).
   bool _warnedLayerColorSpace = false;
+  // The unsupported present mode the last warning was about.
+  wgpu::PresentMode _warnedPresentMode = wgpu::PresentMode::Undefined;
 };
 
 } // namespace rnwgpu

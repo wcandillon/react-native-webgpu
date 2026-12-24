@@ -250,6 +250,14 @@ declare global {
     // for a device that will never be touched from a worklet runtime.
     implicitDeviceSynchronization?: boolean;
   }
+
+  // Non-spec extension: how the native surface presents frames. Defaults to
+  // "fifo", which is also used, with a warning, when the surface does not
+  // support the requested mode. Ignored on the web.
+  interface GPUCanvasConfiguration {
+    presentMode?: "fifo" | "fifo-relaxed" | "immediate" | "mailbox";
+  }
+
   // Non-spec extension: camera frames arrive in the sensor's native
   // orientation, which differs between iOS and Android. `rotation` (degrees,
   // one of 0/90/180/270) and `mirrored` (horizontal flip) are baked into the

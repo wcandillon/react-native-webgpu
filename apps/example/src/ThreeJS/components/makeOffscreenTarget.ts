@@ -46,6 +46,7 @@ export const makeOffscreenTarget = (
       colorSpace: "srgb",
       toneMapping: { mode: "standard" },
       alphaMode: "opaque",
+      presentMode: "fifo",
     }),
     getCurrentTexture: () => texture,
   };

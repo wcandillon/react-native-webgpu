@@ -23,6 +23,7 @@ struct GPUCanvasConfiguration {
   wgpu::CompositeAlphaMode alphaMode = wgpu::CompositeAlphaMode::Opaque;
   CanvasColorSpace colorSpace = CanvasColorSpace::SRGB;
   CanvasToneMappingMode toneMappingMode = CanvasToneMappingMode::Standard;
+  wgpu::PresentMode presentMode = wgpu::PresentMode::Fifo;
 };
 
 } // namespace rnwgpu
@@ -102,6 +103,26 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUCanvasConfiguration>> {
                         "GPUCanvasToneMappingMode.");
               }
             }
+          }
+        }
+      }
+      if (value.hasProperty(runtime, "presentMode")) {
+        auto prop = value.getProperty(runtime, "presentMode");
+        if (!prop.isUndefined()) {
+          auto name = prop.toString(runtime).utf8(runtime);
+          if (name == "fifo-relaxed") {
+            result->presentMode = wgpu::PresentMode::FifoRelaxed;
+          } else if (name == "immediate") {
+            result->presentMode = wgpu::PresentMode::Immediate;
+          } else if (name == "mailbox") {
+            result->presentMode = wgpu::PresentMode::Mailbox;
+          } else if (name != "fifo") {
+            throw jsi::JSError(
+                runtime, "Failed to execute 'configure' on 'GPUCanvasContext': "
+                         "The provided value '" +
+                             name +
+                             "' is not a valid enum value of type "
+                             "GPUCanvasPresentMode.");
           }
         }
       }

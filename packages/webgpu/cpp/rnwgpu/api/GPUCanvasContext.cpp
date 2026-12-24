@@ -21,6 +21,19 @@ const char *toneMappingModeName(CanvasToneMappingMode mode) {
   return mode == CanvasToneMappingMode::Extended ? "extended" : "standard";
 }
 
+const char *presentModeName(wgpu::PresentMode mode) {
+  switch (mode) {
+  case wgpu::PresentMode::FifoRelaxed:
+    return "fifo-relaxed";
+  case wgpu::PresentMode::Immediate:
+    return "immediate";
+  case wgpu::PresentMode::Mailbox:
+    return "mailbox";
+  default:
+    return "fifo";
+  }
+}
+
 } // namespace
 
 void GPUCanvasContext::configure(
@@ -68,13 +81,33 @@ void GPUCanvasContext::configure(
     }
   }
 #endif
-  surfaceConfiguration.presentMode = wgpu::PresentMode::Fifo;
+  surfaceConfiguration.presentMode = configuration->presentMode;
   _surfaceInfo->configure(surfaceConfiguration, std::move(viewFormats));
+  warnRejectedPresentMode(runtime);
+}
+
+void GPUCanvasContext::warnRejectedPresentMode(jsi::Runtime &runtime) {
+  const auto rejected = _surfaceInfo->takeRejectedPresentMode();
+  if (rejected == wgpu::PresentMode::Undefined ||
+      rejected == _warnedPresentMode) {
+    return;
+  }
+  _warnedPresentMode = rejected;
+  try {
+    Logger::warnToJavascriptConsole(
+        runtime, std::string("[WebGPU] presentMode \"") +
+                     presentModeName(rejected) +
+                     "\" is not supported by this canvas surface; using "
+                     "\"fifo\" instead.");
+  } catch (const jsi::JSIException &) {
+    // A runtime without a console (a bare worklet runtime).
+  }
 }
 
 void GPUCanvasContext::unconfigure() { _surfaceInfo->unconfigure(); }
 
-std::shared_ptr<GPUTexture> GPUCanvasContext::getCurrentTexture() {
+std::shared_ptr<GPUTexture>
+GPUCanvasContext::getCurrentTexture(jsi::Runtime &runtime) {
   if (!_surfaceInfo->isConfigured()) {
     // Web parity: on the web this is an InvalidStateError, not a crash.
     throw std::runtime_error(
@@ -104,6 +137,8 @@ std::shared_ptr<GPUTexture> GPUCanvasContext::getCurrentTexture() {
   _currentTexture.reset();
 
   auto texture = _surfaceInfo->getCurrentTexture(&_currentTextureEpoch);
+  // The surface may have attached, and so been configured, just now.
+  warnRejectedPresentMode(runtime);
   if (texture == nullptr) {
     throw std::runtime_error(
         "[WebGPU] getCurrentTexture() failed to acquire a texture");

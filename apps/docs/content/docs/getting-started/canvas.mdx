@@ -152,6 +152,35 @@ Your loop sets the frame rate.
 React Native's global `requestAnimationFrame` drops frames on a high refresh rate display: it runs at 60 Hz on iOS, falls to 60 fps on Android once a frame takes more than about 6 ms of JavaScript, and polls every 16 ms on a worklet runtime of your own. Use the [`requestAnimationFrame`](/api/request-animation-frame) of `react-native-webgpu` instead: it follows the display on every runtime, up to 120 Hz.
 An app created from an Expo or React Native template before React Native 0.82 may still carry iOS's 60 Hz cap for iPhone: [Reanimated's performance guide](https://docs.swmansion.com/react-native-reanimated/docs/guides/performance/#-enable-120-fps) covers the `Info.plist` opt-in.
 
+### Present mode
+
+Native canvases can opt into one of Dawn's surface presentation modes through the non-standard `presentMode` configuration field. The default is `"fifo"`, matching the browser canvas behavior.
+
+```tsx twoslash
+import type { RNCanvasContext } from "react-native-webgpu";
+declare const device: GPUDevice;
+declare const context: RNCanvasContext;
+// ---cut---
+context.configure({
+  device,
+  format: navigator.gpu.getPreferredCanvasFormat(),
+  presentMode: "mailbox",
+});
+```
+
+Support depends on the platform:
+
+| Mode | Android (Vulkan) | iOS (Metal) |
+| --- | --- | --- |
+| `"fifo"` | Always supported. Frames wait for the display and are shown in order. | Same. |
+| `"mailbox"` | Depends on the device. Waits for the display, and a newer frame replaces the one still waiting. | Accepted, with no effect: same as `"fifo"`. |
+| `"immediate"` | Depends on the device. Does not wait for the display, so frames can tear. | Accepted, with no effect: same as `"fifo"`. |
+| `"fifo-relaxed"` | Depends on the device. Like `"fifo"`, but a late frame is shown at once and can tear. | Not supported. |
+
+When the surface does not support the requested mode, the canvas uses `"fifo"` and logs a warning. The warning can come after `configure()` returns, at the first frame, because the native surface attaches asynchronously. An unknown value makes `configure()` throw. The field is ignored on the web.
+
+The Present Modes screen of the example app compares `"fifo"` and `"mailbox"`. It is listed on Android only, because the two look the same on iOS.
+
 ## Pixel density
 
 Just like on the Web, a canvas has two independent sizes:
