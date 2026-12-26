@@ -59,6 +59,7 @@ describe("WebGPUConstants", () => {
       TEXTURE_BINDING: 4,
       STORAGE_BINDING: 8,
       RENDER_ATTACHMENT: 16,
+      TRANSIENT_ATTACHMENT: 32,
     });
   });
   // The package exports the flags as importable values (src/constants.ts),
