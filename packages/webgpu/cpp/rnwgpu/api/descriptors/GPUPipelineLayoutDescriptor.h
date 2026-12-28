@@ -19,7 +19,8 @@ namespace rnwgpu {
 struct GPUPipelineLayoutDescriptor {
   std::vector<std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroupLayout>>>
       bindGroupLayouts; // Iterable<GPUBindGroupLayout | null | undefined>
-  std::optional<std::string> label; // string
+  std::optional<double> immediateSize; // GPUSize32
+  std::optional<std::string> label;    // string
 };
 
 } // namespace rnwgpu
@@ -38,6 +39,11 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUPipelineLayoutDescriptor>> {
         result->bindGroupLayouts = JSIConverter<std::vector<std::variant<
             std::nullptr_t, std::shared_ptr<GPUBindGroupLayout>>>>::
             fromJSI(runtime, prop, false);
+      }
+      if (value.hasProperty(runtime, "immediateSize")) {
+        auto prop = value.getProperty(runtime, "immediateSize");
+        result->immediateSize =
+            JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
       }
       if (value.hasProperty(runtime, "label")) {
         auto prop = value.getProperty(runtime, "label");

@@ -8,6 +8,7 @@
 #include "WGPULogger.h"
 
 #include "GPUTextureView.h"
+#include "GPUTextureViewSource.h"
 
 namespace jsi = facebook::jsi;
 
@@ -40,8 +41,7 @@ struct JSIConverter<
       auto value = arg.getObject(runtime);
       if (value.hasProperty(runtime, "view")) {
         auto prop = value.getProperty(runtime, "view");
-        result->view = JSIConverter<std::shared_ptr<GPUTextureView>>::fromJSI(
-            runtime, prop, false);
+        result->view = textureViewFromJSI(runtime, prop);
       }
       if (value.hasProperty(runtime, "depthClearValue")) {
         auto prop = value.getProperty(runtime, "depthClearValue");

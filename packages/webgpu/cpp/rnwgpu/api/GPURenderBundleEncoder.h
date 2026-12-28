@@ -12,6 +12,7 @@
 
 #include "webgpu/webgpu_cpp.h"
 
+#include "ArrayBuffer.h"
 #include "GPUBindGroup.h"
 #include "GPUBuffer.h"
 #include "GPURenderBundle.h"
@@ -42,6 +43,9 @@ public:
       uint32_t index,
       std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
       std::optional<std::vector<uint32_t>> dynamicOffsets);
+  void setImmediates(uint32_t rangeOffset, std::shared_ptr<ArrayBuffer> data,
+                     std::optional<uint64_t> dataOffset,
+                     std::optional<uint64_t> dataSize);
   void setPipeline(std::shared_ptr<GPURenderPipeline> pipeline);
   void setIndexBuffer(std::shared_ptr<GPUBuffer> buffer,
                       wgpu::IndexFormat indexFormat,
@@ -82,6 +86,8 @@ public:
                   &GPURenderBundleEncoder::insertDebugMarker);
     installMethod(runtime, prototype, "setBindGroup",
                   &GPURenderBundleEncoder::setBindGroup);
+    installMethod(runtime, prototype, "setImmediates",
+                  &GPURenderBundleEncoder::setImmediates);
     installMethod(runtime, prototype, "setPipeline",
                   &GPURenderBundleEncoder::setPipeline);
     installMethod(runtime, prototype, "setIndexBuffer",

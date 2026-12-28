@@ -9,18 +9,46 @@
 namespace rnwgpu {
 
 void GPUCommandEncoder::copyBufferToBuffer(
-    std::shared_ptr<GPUBuffer> source, uint64_t sourceOffset,
-    std::shared_ptr<GPUBuffer> destination, uint64_t destinationOffset,
-    uint64_t size) {
-  Convertor conv;
-
-  wgpu::Buffer src{};
-  wgpu::Buffer dst{};
-  if (!conv(src, source) || //
-      !conv(dst, destination)) {
-    return;
+    std::shared_ptr<GPUBuffer> source,
+    GPUBufferOrSize destinationOrSourceOffset,
+    std::optional<GPUBufferOrSize> sizeOrDestination,
+    std::optional<uint64_t> destinationOffset, std::optional<uint64_t> size) {
+  using Buffer = std::shared_ptr<GPUBuffer>;
+  uint64_t srcOffset = 0;
+  uint64_t dstOffset = 0;
+  Buffer destination;
+  std::optional<uint64_t> copySize;
+  if (auto *buffer = std::get_if<Buffer>(&destinationOrSourceOffset)) {
+    destination = *buffer;
+    if (sizeOrDestination.has_value()) {
+      auto *value = std::get_if<uint64_t>(&sizeOrDestination.value());
+      if (value == nullptr) {
+        throw RangeTypeError("copyBufferToBuffer(): size is not a number.");
+      }
+      copySize = *value;
+    }
+  } else {
+    auto *third = sizeOrDestination.has_value()
+                      ? std::get_if<Buffer>(&sizeOrDestination.value())
+                      : nullptr;
+    if (third == nullptr || !destinationOffset.has_value()) {
+      throw RangeTypeError("copyBufferToBuffer(): expected (source, "
+                           "destination, size?) or (source, sourceOffset, "
+                           "destination, destinationOffset, size?).");
+    }
+    srcOffset = std::get<uint64_t>(destinationOrSourceOffset);
+    destination = *third;
+    dstOffset = destinationOffset.value();
+    copySize = size;
   }
-  _instance.CopyBufferToBuffer(src, sourceOffset, dst, destinationOffset, size);
+  auto src = source->get();
+  if (!copySize.has_value()) {
+    // The rest of the source. An offset past its end is left to Dawn.
+    const uint64_t srcSize = src.GetSize();
+    copySize = srcOffset < srcSize ? srcSize - srcOffset : 0;
+  }
+  _instance.CopyBufferToBuffer(src, srcOffset, destination->get(), dstOffset,
+                               copySize.value());
 }
 
 std::shared_ptr<GPUCommandBuffer> GPUCommandEncoder::finish(

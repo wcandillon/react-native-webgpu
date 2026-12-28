@@ -4,6 +4,7 @@
 
 #include "Convertors.h"
 #include "GPURenderPassEncoder.h"
+#include "Immediates.h"
 
 namespace rnwgpu {
 
@@ -160,6 +161,13 @@ void GPURenderPassEncoder::drawIndexedIndirect(
     return;
   }
   _instance.DrawIndexedIndirect(b, indirectOffset);
+}
+
+void GPURenderPassEncoder::setImmediates(uint32_t rangeOffset,
+                                         std::shared_ptr<ArrayBuffer> data,
+                                         std::optional<uint64_t> dataOffset,
+                                         std::optional<uint64_t> dataSize) {
+  rnwgpu::setImmediates(_instance, rangeOffset, data, dataOffset, dataSize);
 }
 
 } // namespace rnwgpu

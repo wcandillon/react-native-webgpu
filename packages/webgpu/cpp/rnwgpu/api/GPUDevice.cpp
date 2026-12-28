@@ -290,11 +290,11 @@ GPUDevice::createBuffer(std::shared_ptr<GPUBufferDescriptor> descriptor) {
 }
 
 std::shared_ptr<GPUSupportedLimits> GPUDevice::getLimits() {
-  wgpu::Limits limits{};
-  if (_instance.GetLimits(&limits) != wgpu::Status::Success) {
+  auto limits = GPUSupportedLimits::from(_instance);
+  if (!limits) {
     throw std::runtime_error("failed to get device limits");
   }
-  return std::make_shared<GPUSupportedLimits>(limits);
+  return limits;
 }
 
 std::shared_ptr<GPUAdapterInfo> GPUDevice::getAdapterInfo() {
@@ -473,9 +473,7 @@ std::shared_ptr<GPUPipelineLayout> GPUDevice::createPipelineLayout(
   Convertor conv;
 
   wgpu::PipelineLayoutDescriptor desc{};
-  if (!conv(desc.label, descriptor->label) ||
-      !conv(desc.bindGroupLayouts, desc.bindGroupLayoutCount,
-            descriptor->bindGroupLayouts)) {
+  if (!conv(desc, descriptor)) {
     return {};
   }
   return std::make_shared<GPUPipelineLayout>(

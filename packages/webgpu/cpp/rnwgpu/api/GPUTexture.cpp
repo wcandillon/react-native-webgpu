@@ -44,4 +44,13 @@ double GPUTexture::getUsage() {
   return static_cast<double>(_instance.GetUsage());
 }
 
+std::optional<wgpu::TextureViewDimension>
+GPUTexture::getTextureBindingViewDimension() {
+  auto dimension = _instance.GetTextureBindingViewDimension();
+  if (dimension == wgpu::TextureViewDimension::Undefined) {
+    return std::nullopt;
+  }
+  return dimension;
+}
+
 } // namespace rnwgpu

@@ -1,4 +1,6 @@
 #include "GPUComputePassEncoder.h"
+
+#include "Immediates.h"
 #include <memory>
 #include <string>
 
@@ -55,6 +57,13 @@ void GPUComputePassEncoder::popDebugGroup() { _instance.PopDebugGroup(); }
 
 void GPUComputePassEncoder::insertDebugMarker(std::string markerLabel) {
   _instance.InsertDebugMarker(markerLabel.c_str());
+}
+
+void GPUComputePassEncoder::setImmediates(uint32_t rangeOffset,
+                                          std::shared_ptr<ArrayBuffer> data,
+                                          std::optional<uint64_t> dataOffset,
+                                          std::optional<uint64_t> dataSize) {
+  rnwgpu::setImmediates(_instance, rangeOffset, data, dataOffset, dataSize);
 }
 
 } // namespace rnwgpu

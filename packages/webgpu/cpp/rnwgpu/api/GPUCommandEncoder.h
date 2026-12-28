@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <variant>
 
 #include "Unions.h"
 
@@ -25,6 +26,24 @@ namespace rnwgpu {
 
 namespace jsi = facebook::jsi;
 
+// An argument that is a buffer in one overload of copyBufferToBuffer() and a
+// size or an offset in the other.
+using GPUBufferOrSize = std::variant<uint64_t, std::shared_ptr<GPUBuffer>>;
+
+template <> struct JSIConverter<GPUBufferOrSize> {
+  static GPUBufferOrSize fromJSI(jsi::Runtime &runtime, const jsi::Value &arg,
+                                 bool outOfBound) {
+    if (arg.isObject()) {
+      return JSIConverter<std::shared_ptr<GPUBuffer>>::fromJSI(runtime, arg,
+                                                               outOfBound);
+    }
+    return JSIConverter<uint64_t>::fromJSI(runtime, arg, outOfBound);
+  }
+  static jsi::Value toJSI(jsi::Runtime &, GPUBufferOrSize) {
+    throw std::runtime_error("Invalid GPUBufferOrSize::toJSI()");
+  }
+};
+
 class GPUCommandEncoder : public NativeObject<GPUCommandEncoder> {
 public:
   static constexpr const char *CLASS_NAME = "GPUCommandEncoder";
@@ -39,10 +58,13 @@ public:
   beginRenderPass(std::shared_ptr<GPURenderPassDescriptor> descriptor);
   std::shared_ptr<GPUComputePassEncoder> beginComputePass(
       std::optional<std::shared_ptr<GPUComputePassDescriptor>> descriptor);
+  // Both overloads: (source, destination, size?) and
+  // (source, sourceOffset, destination, destinationOffset, size?).
   void copyBufferToBuffer(std::shared_ptr<GPUBuffer> source,
-                          uint64_t sourceOffset,
-                          std::shared_ptr<GPUBuffer> destination,
-                          uint64_t destinationOffset, uint64_t size);
+                          GPUBufferOrSize destinationOrSourceOffset,
+                          std::optional<GPUBufferOrSize> sizeOrDestination,
+                          std::optional<uint64_t> destinationOffset,
+                          std::optional<uint64_t> size);
   void copyBufferToTexture(std::shared_ptr<GPUImageCopyBuffer> source,
                            std::shared_ptr<GPUImageCopyTexture> destination,
                            std::shared_ptr<GPUExtent3D> copySize);

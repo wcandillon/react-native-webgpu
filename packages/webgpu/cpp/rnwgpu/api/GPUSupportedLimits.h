@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 
 #include "Unions.h"
@@ -16,8 +17,26 @@ class GPUSupportedLimits : public NativeObject<GPUSupportedLimits> {
 public:
   static constexpr const char *CLASS_NAME = "GPUSupportedLimits";
 
-  explicit GPUSupportedLimits(wgpu::Limits instance)
-      : NativeObject(CLASS_NAME), _instance(instance) {}
+  GPUSupportedLimits(wgpu::Limits instance,
+                     wgpu::CompatibilityModeLimits compat)
+      : NativeObject(CLASS_NAME), _instance(instance), _compat(compat) {
+    _instance.nextInChain = nullptr;
+    _compat.nextInChain = nullptr;
+  }
+
+  // The limits of an adapter or a device. Dawn reports the per-stage storage
+  // limits, which only differ from the PerShaderStage ones on a compatibility
+  // device, in a chained struct. Null when it cannot tell.
+  template <typename Source>
+  static std::shared_ptr<GPUSupportedLimits> from(const Source &source) {
+    wgpu::Limits limits{};
+    wgpu::CompatibilityModeLimits compat{};
+    limits.nextInChain = &compat;
+    if (source.GetLimits(&limits) != wgpu::Status::Success) {
+      return nullptr;
+    }
+    return std::make_shared<GPUSupportedLimits>(limits, compat);
+  }
 
 public:
   std::string getBrand() { return CLASS_NAME; }
@@ -53,6 +72,11 @@ public:
   double getMaxComputeWorkgroupSizeY();
   double getMaxComputeWorkgroupSizeZ();
   double getMaxComputeWorkgroupsPerDimension();
+  double getMaxImmediateSize();
+  double getMaxStorageBuffersInVertexStage();
+  double getMaxStorageBuffersInFragmentStage();
+  double getMaxStorageTexturesInVertexStage();
+  double getMaxStorageTexturesInFragmentStage();
 
   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
     installGetter(runtime, prototype, "__brand", &GPUSupportedLimits::getBrand);
@@ -120,12 +144,23 @@ public:
                   &GPUSupportedLimits::getMaxComputeWorkgroupSizeZ);
     installGetter(runtime, prototype, "maxComputeWorkgroupsPerDimension",
                   &GPUSupportedLimits::getMaxComputeWorkgroupsPerDimension);
+    installGetter(runtime, prototype, "maxImmediateSize",
+                  &GPUSupportedLimits::getMaxImmediateSize);
+    installGetter(runtime, prototype, "maxStorageBuffersInVertexStage",
+                  &GPUSupportedLimits::getMaxStorageBuffersInVertexStage);
+    installGetter(runtime, prototype, "maxStorageBuffersInFragmentStage",
+                  &GPUSupportedLimits::getMaxStorageBuffersInFragmentStage);
+    installGetter(runtime, prototype, "maxStorageTexturesInVertexStage",
+                  &GPUSupportedLimits::getMaxStorageTexturesInVertexStage);
+    installGetter(runtime, prototype, "maxStorageTexturesInFragmentStage",
+                  &GPUSupportedLimits::getMaxStorageTexturesInFragmentStage);
   }
 
   inline const wgpu::Limits get() { return _instance; }
 
 private:
   wgpu::Limits _instance;
+  wgpu::CompatibilityModeLimits _compat;
 };
 
 } // namespace rnwgpu

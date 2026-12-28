@@ -386,4 +386,48 @@ describe("Buffer", () => {
     });
     checkImage(png, "snapshots/buffer.png");
   });
+  it("copyBufferToBuffer overloads", async () => {
+    const result = await client.eval(({ device }) => {
+      const source = device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(source, 0, new Uint32Array([1, 2, 3, 4]));
+      const outputs = [0, 1, 2, 3].map(() =>
+        device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        }),
+      );
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(source, outputs[0]);
+      encoder.copyBufferToBuffer(source, outputs[1], 8);
+      encoder.copyBufferToBuffer(source, 4, outputs[2], 0);
+      encoder.copyBufferToBuffer(source, 4, outputs[3], 8, 4);
+      let throws = false;
+      try {
+        // @ts-expect-error: the destination offset is required
+        encoder.copyBufferToBuffer(source, 4, outputs[3]);
+      } catch (e) {
+        throws = e instanceof TypeError;
+      }
+      device.queue.submit([encoder.finish()]);
+      return Promise.all(
+        outputs.map((output) =>
+          output
+            .mapAsync(GPUMapMode.READ)
+            .then(() => Array.from(new Uint32Array(output.getMappedRange()))),
+        ),
+      ).then((values) => ({ values, throws }));
+    });
+    expect(result).toEqual({
+      values: [
+        [1, 2, 3, 4],
+        [1, 2, 0, 0],
+        [2, 3, 4, 0],
+        [0, 0, 2, 0],
+      ],
+      throws: true,
+    });
+  });
 });
