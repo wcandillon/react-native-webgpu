@@ -63,7 +63,7 @@ void setBindGroup(jsi::Runtime &runtime, const Encoder &encoder, uint32_t index,
                                      std::shared_ptr<GPUBindGroup>> &bindGroup,
                   const std::optional<DynamicOffsets> &dynamicOffsets,
                   std::optional<uint64_t> start,
-                  std::optional<uint64_t> length) {
+                  std::optional<uint32_t> length) {
   const uint32_t *offsets = nullptr;
   uint64_t count = 0;
   if (dynamicOffsets.has_value()) {
@@ -82,7 +82,7 @@ void setBindGroup(jsi::Runtime &runtime, const Encoder &encoder, uint32_t index,
                            "dynamicOffsetsDataLength is larger than the "
                            "length of dynamicOffsetsData.")));
     }
-    count = length.value_or(values.size() - first);
+    count = length.has_value() ? length.value() : values.size() - first;
     offsets = count > 0 ? values.data() + first : nullptr;
   }
   auto *group = std::get_if<std::shared_ptr<GPUBindGroup>>(&bindGroup);

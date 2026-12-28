@@ -183,14 +183,16 @@ public:
 
   // JS numbers destined for an integer field are WebIDL [EnforceRange]
   // integers in WebGPU, so an out-of-range value is a TypeError rather than a
-  // silent wrap (and an undefined cast). Flags are enums here and keep the
-  // plain cast, as GPUFlagsConstant is not [EnforceRange].
+  // silent wrap (and an undefined cast). The enums that come as a number are
+  // the flags, `[EnforceRange] unsigned long` too.
   template <typename T>
   [[nodiscard]] typename std::enable_if<
       (std::is_arithmetic<T>::value || std::is_enum<T>::value), bool>::type
   Convert(T &out, const double &in) {
     if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
       out = enforceRange<T>(in);
+    } else if constexpr (std::is_enum_v<T>) {
+      out = static_cast<T>(enforceRange<uint32_t>(in));
     } else {
       out = static_cast<T>(in);
     }
@@ -661,6 +663,9 @@ public:
 
   [[nodiscard]] bool Convert(wgpu::SamplerDescriptor &out,
                              const GPUSamplerDescriptor &in) {
+    if (in.maxAnisotropy.has_value()) {
+      out.maxAnisotropy = clampToRange<uint16_t>(in.maxAnisotropy.value());
+    }
     return Convert(out.addressModeU, in.addressModeU) &&
            Convert(out.addressModeV, in.addressModeV) &&
            Convert(out.addressModeW, in.addressModeW) &&
@@ -669,9 +674,7 @@ public:
            Convert(out.mipmapFilter, in.mipmapFilter) &&
            Convert(out.lodMinClamp, in.lodMinClamp) &&
            Convert(out.lodMaxClamp, in.lodMaxClamp) &&
-           Convert(out.compare, in.compare) &&
-           Convert(out.maxAnisotropy, in.maxAnisotropy) &&
-           Convert(out.label, in.label);
+           Convert(out.compare, in.compare) && Convert(out.label, in.label);
   }
 
   [[nodiscard]] bool Convert(wgpu::StencilFaceState &out,

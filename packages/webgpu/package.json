@@ -48,6 +48,7 @@
     "clang-format-common": "find cpp/rnwgpu -iname \"*.h\" -o -iname \"*.m\" -o -iname \"*.cpp\" | xargs clang-format -i",
     "cpplint": "cpplint --linelength=230 --filter=-legal/copyright,-whitespace/indent,-whitespace/comments,-whitespace/ending_newline,-build/include_order,-runtime/references,-readability/todo,-whitespace/blank_line,-whitespace/todo,-runtime/int,-build/c++11,-whitespace/parens --exclude=android/.cxx --exclude=cpp/dawn --exclude=libs --exclude=android/build --exclude=node_modules --recursive .",
     "check-dawn": "tsx scripts/check-dawn.ts",
+    "update-idl": "node scripts/update-idl.mjs",
     "copy-dawn-headers": "node scripts/prepare-dawn-headers.mjs"
   },
   "keywords": [
@@ -89,6 +90,7 @@
     "@types/pngjs": "^6.0.5",
     "@types/react": "^19.2.0",
     "@types/seedrandom": "^3.0.8",
+    "@types/webidl2": "^24.4.4",
     "@types/ws": "^8.5.10",
     "@webgpu/types": "0.1.65",
     "clang-format": "^1.8.0",
@@ -115,6 +117,7 @@
     "tsx": "^4.20.5",
     "typescript": "^5.2.2",
     "webgpu": "0.4.0",
+    "webidl2": "24.5.0",
     "wgpu-matrix": "^3.0.2",
     "ws": "^8.18.0"
   },

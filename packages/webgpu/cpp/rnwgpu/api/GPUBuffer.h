@@ -43,7 +43,7 @@ public:
   // buffer is pending until it does: an unmap() or destroy() before that
   // rejects it with an AbortError, even when Dawn has mapped the buffer
   // already (which it does within the call for an idle buffer).
-  async::AsyncTaskHandle mapAsync(jsi::Runtime &runtime, uint64_t modeIn,
+  async::AsyncTaskHandle mapAsync(jsi::Runtime &runtime, uint32_t modeIn,
                                   std::optional<uint64_t> offset,
                                   std::optional<uint64_t> size);
   std::shared_ptr<ArrayBuffer> getMappedRange(std::optional<size_t> offset,

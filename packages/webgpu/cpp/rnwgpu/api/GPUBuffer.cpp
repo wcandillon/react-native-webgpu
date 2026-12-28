@@ -88,7 +88,7 @@ void GPUBuffer::destroy() {
 }
 
 async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
-                                           uint64_t modeIn,
+                                           uint32_t modeIn,
                                            std::optional<uint64_t> offset,
                                            std::optional<uint64_t> size) {
   Convertor conv;
