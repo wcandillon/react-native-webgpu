@@ -813,34 +813,42 @@ jsi::Value GPUDevice::getLost(jsi::Runtime &runtime,
   defineHiddenProperty(runtime, wrapper, kLostPromiseProp, promiseValue);
   return promiseValue;
 }
+
+void GPUDevice::warnForeignListener(jsi::Runtime &runtime,
+                                    const std::string &member) {
+  if (_warnedForeignListener.exchange(true)) {
+    return;
+  }
+  try {
+    Logger::warnToJavascriptConsole(
+        runtime, "[WebGPU] GPUDevice." + member +
+                     " was used on a runtime other than the one the device "
+                     "was created on: device events are only delivered there, "
+                     "so this listener will never be called. Add it on the "
+                     "runtime that created the device.");
+  } catch (const jsi::JSIException &) {
+    // A runtime without a console (a bare worklet runtime).
+  }
+}
+
 void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
                                  jsi::Function callback) {
   // The context belongs to the runtime that requested the device, even
   // while another runtime is unboxing the same device on a different thread.
   if (&runtime != &_async->runtime()) {
-    if (!_warnedForeignListener.exchange(true)) {
-      try {
-        Logger::warnToJavascriptConsole(
-            runtime,
-            "[WebGPU] GPUDevice.addEventListener(\"" + type +
-                "\") was called on a runtime other than the one the device "
-                "was created on: device events are only delivered there, so "
-                "this listener will never be called. Add it on the runtime "
-                "that created the device.");
-      } catch (const jsi::JSIException &) {
-        // A runtime without a console (a bare worklet runtime).
-      }
-    }
+    warnForeignListener(runtime, "addEventListener(\"" + type + "\")");
     return;
   }
   std::lock_guard<std::mutex> lock(_listenersMutex);
   auto &listeners = _eventListeners[type];
   for (const auto &listener : listeners) {
-    if (jsi::Object::strictEquals(runtime, *listener, callback)) {
+    if (!listener->isHandler &&
+        jsi::Object::strictEquals(runtime, *listener->callback, callback)) {
       return;
     }
   }
-  listeners.push_back(std::make_shared<jsi::Function>(std::move(callback)));
+  listeners.push_back(std::make_shared<EventListener>(EventListener{
+      std::make_shared<jsi::Function>(std::move(callback)), false}));
 }
 
 void GPUDevice::removeEventListener(jsi::Runtime &runtime,
@@ -852,7 +860,7 @@ void GPUDevice::removeEventListener(jsi::Runtime &runtime,
     return;
   }
   // Released after the lock.
-  std::shared_ptr<jsi::Function> removed;
+  std::shared_ptr<EventListener> removed;
   {
     std::lock_guard<std::mutex> lock(_listenersMutex);
     auto it = _eventListeners.find(type);
@@ -862,11 +870,65 @@ void GPUDevice::removeEventListener(jsi::Runtime &runtime,
     auto &listeners = it->second;
     for (auto listener = listeners.begin(); listener != listeners.end();
          ++listener) {
-      if (jsi::Object::strictEquals(runtime, **listener, callback)) {
+      if (!(*listener)->isHandler &&
+          jsi::Object::strictEquals(runtime, *(*listener)->callback,
+                                    callback)) {
         removed = std::move(*listener);
         listeners.erase(listener);
         break;
       }
+    }
+  }
+}
+
+jsi::Value GPUDevice::getOnUncapturedError(jsi::Runtime &runtime) {
+  if (&runtime != &_async->runtime()) {
+    return jsi::Value::null();
+  }
+  std::lock_guard<std::mutex> lock(_listenersMutex);
+  for (const auto &listener : _eventListeners["uncapturederror"]) {
+    if (listener->isHandler) {
+      return jsi::Value(runtime, *listener->callback);
+    }
+  }
+  return jsi::Value::null();
+}
+
+void GPUDevice::setOnUncapturedError(jsi::Runtime &runtime,
+                                     const jsi::Value &value) {
+  // Anything but a function removes the handler.
+  std::shared_ptr<jsi::Function> callback;
+  if (value.isObject()) {
+    auto object = value.getObject(runtime);
+    if (object.isFunction(runtime)) {
+      callback = std::make_shared<jsi::Function>(object.getFunction(runtime));
+    }
+  }
+  if (&runtime != &_async->runtime()) {
+    if (callback) {
+      warnForeignListener(runtime, "onuncapturederror");
+    }
+    return;
+  }
+  // Released after the lock.
+  std::shared_ptr<EventListener> removed;
+  {
+    std::lock_guard<std::mutex> lock(_listenersMutex);
+    auto &listeners = _eventListeners["uncapturederror"];
+    auto handler =
+        std::find_if(listeners.begin(), listeners.end(),
+                     [](const auto &listener) { return listener->isHandler; });
+    if (handler == listeners.end()) {
+      if (callback) {
+        listeners.push_back(std::make_shared<EventListener>(
+            EventListener{std::move(callback), true}));
+      }
+    } else if (callback) {
+      // Swapped, so that the previous one is released after the lock too.
+      std::swap((*handler)->callback, callback);
+    } else {
+      removed = std::move(*handler);
+      listeners.erase(handler);
     }
   }
 }
@@ -908,7 +970,7 @@ void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
   // The listeners as they are now, copied out of the lock: a listener may add
   // or remove listeners, itself included. All are functions of this runtime
   // (see addEventListener).
-  std::vector<std::shared_ptr<jsi::Function>> listeners;
+  std::vector<std::shared_ptr<EventListener>> listeners;
   {
     std::lock_guard<std::mutex> lock(_listenersMutex);
     auto it = _eventListeners.find("uncapturederror");
@@ -919,16 +981,16 @@ void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
   if (listeners.empty()) {
     return;
   }
-  // Whether a listener still listens: one removed by a listener called before
-  // it is not called, as on an EventTarget.
-  const auto listens = [this](const std::shared_ptr<jsi::Function> &callback) {
+  // What to call for a listener, null when it no longer listens: one removed by
+  // a listener called before it is not called, as on an EventTarget, and the
+  // event handler may have been set to another function.
+  const auto callbackOf = [this](const std::shared_ptr<EventListener> &listener)
+      -> std::shared_ptr<jsi::Function> {
     std::lock_guard<std::mutex> lock(_listenersMutex);
-    auto it = _eventListeners.find("uncapturederror");
-    if (it == _eventListeners.end()) {
-      return false;
-    }
-    return std::find(it->second.begin(), it->second.end(), callback) !=
-           it->second.end();
+    const auto &current = _eventListeners["uncapturederror"];
+    return std::find(current.begin(), current.end(), listener) != current.end()
+               ? listener->callback
+               : nullptr;
   };
 
   // Create the appropriate error object based on type
@@ -953,13 +1015,18 @@ void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
       JSIConverter<std::shared_ptr<GPUUncapturedErrorEvent>>::toJSI(runtime,
                                                                     event);
 
-  // Call all registered listeners
+  // Call all registered listeners, with the device as `this`
+  auto thisValue =
+      JSIConverter<std::shared_ptr<GPUDevice>>::toJSI(
+          runtime, std::static_pointer_cast<GPUDevice>(shared_from_this()))
+          .getObject(runtime);
   for (const auto &listener : listeners) {
-    if (!listens(listener)) {
+    auto callback = callbackOf(listener);
+    if (!callback) {
       continue;
     }
     try {
-      listener->call(runtime, eventValue);
+      callback->callWithThis(runtime, thisValue, eventValue);
     } catch (const std::exception &e) {
       // Log but don't throw - we don't want one listener to break others
       fprintf(stderr, "Error in uncapturederror listener: %s\n", e.what());

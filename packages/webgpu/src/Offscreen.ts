@@ -55,13 +55,14 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
   private textureFormat: GPUTextureFormat;
   private texture: GPUTexture | null = null;
   private device: GPUDevice | null = null;
+  private configuration: GPUCanvasConfigurationOut | null = null;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   constructor(public readonly canvas: any) {
     this.textureFormat = navigator.gpu.getPreferredCanvasFormat();
   }
   getConfiguration(): GPUCanvasConfigurationOut | null {
-    throw new Error("Method not implemented.");
+    return this.configuration && { ...this.configuration };
   }
 
   present() {
@@ -93,6 +94,14 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
         GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.TEXTURE_BINDING,
     });
+    this.configuration = {
+      device: config.device,
+      format: config.format,
+      usage: config.usage ?? GPUTextureUsage.RENDER_ATTACHMENT,
+      viewFormats: Array.from(config.viewFormats ?? []),
+      colorSpace: config.colorSpace ?? "srgb",
+      alphaMode: config.alphaMode ?? "opaque",
+    };
     return undefined;
   }
 
@@ -101,6 +110,7 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
     if (this.texture) {
       this.texture.destroy();
     }
+    this.configuration = null;
     return undefined;
   }
 

@@ -389,7 +389,11 @@ public:
       auto *requiredLimits = Allocate<wgpu::Limits>();
       auto *compatLimits = Allocate<wgpu::CompatibilityModeLimits>();
       requiredLimits->nextInChain = compatLimits;
-      for (const auto &[key, value] : limits) {
+      for (const auto &[key, limit] : limits) {
+        if (!limit.has_value()) {
+          continue;
+        }
+        const double value = *limit;
         if (key == "maxTextureDimension1D") {
           requiredLimits->maxTextureDimension1D = value;
         } else if (key == "maxTextureDimension2D") {
@@ -462,6 +466,9 @@ public:
           compatLimits->maxStorageTexturesInVertexStage = value;
         } else if (key == "maxStorageTexturesInFragmentStage") {
           compatLimits->maxStorageTexturesInFragmentStage = value;
+        } else {
+          throw std::runtime_error("requestDevice: \"" + key +
+                                   "\" in requiredLimits is not a limit.");
         }
       }
       out.requiredLimits = requiredLimits;

@@ -98,6 +98,6 @@ scheduleOnUI(() => {
 
 If you create a device on the worklet runtime, beware that spontaneous device events are only delivered for devices created on the main JS runtime:
 - `device.lost` read on a worklet runtime returns a promise that never settles, unless the device is already lost at that point, in which case it resolves normally.
-- `uncapturederror` listeners registered on a device created on a worklet runtime never fire.
+- `uncapturederror` listeners, and `onuncapturederror`, set on a device created on a worklet runtime never fire.
 
 If you need to observe device loss or uncaptured errors, create the device on the main JS thread, attach the handlers there, and pass the device into the worklet.

@@ -105,8 +105,15 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
 
   wgpu::DeviceDescriptor aDescriptor;
   Convertor conv;
-  if (!conv(aDescriptor, descriptor)) {
-    throw std::runtime_error("Failed to convert GPUDeviceDescriptor");
+  // A descriptor that does not convert rejects the promise (an unknown limit in
+  // requiredLimits, say), below, where there is one.
+  std::string invalidDescriptor;
+  try {
+    if (!conv(aDescriptor, descriptor)) {
+      invalidDescriptor = "Failed to convert GPUDeviceDescriptor";
+    }
+  } catch (const std::exception &error) {
+    invalidDescriptor = error.what();
   }
   auto deviceLostBinding = std::make_shared<std::weak_ptr<GPUDevice>>();
   // Set device lost callback using new template API
@@ -186,6 +193,16 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
   // runtime that requested it.
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
+  if (!invalidDescriptor.empty()) {
+    return context->postTask(
+        [&invalidDescriptor](
+            const async::AsyncTaskHandle::ResolveFunction & /*resolve*/,
+            const async::AsyncTaskHandle::RejectFunction &reject)
+            -> std::optional<wgpu::Future> {
+          reject(invalidDescriptor);
+          return std::nullopt;
+        });
+  }
   return context->postTask(
       [this, aDescriptor, descriptor, label = std::move(label),
        deviceLostBinding, context,

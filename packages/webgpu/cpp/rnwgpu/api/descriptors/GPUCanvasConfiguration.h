@@ -3,6 +3,10 @@
 #include <memory>
 #include <vector>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #include "webgpu/webgpu_cpp.h"
 
 #include "CanvasColorSpace.h"
@@ -111,7 +115,37 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUCanvasConfiguration>> {
   }
   static jsi::Value toJSI(jsi::Runtime &runtime,
                           std::shared_ptr<rnwgpu::GPUCanvasConfiguration> arg) {
-    throw std::runtime_error("Invalid GPUCanvasConfiguration::toJSI()");
+    jsi::Object result(runtime);
+    result.setProperty(
+        runtime, "device",
+        JSIConverter<std::shared_ptr<GPUDevice>>::toJSI(runtime, arg->device));
+    result.setProperty(
+        runtime, "format",
+        JSIConverter<wgpu::TextureFormat>::toJSI(runtime, arg->format));
+    result.setProperty(runtime, "usage",
+                       arg->usage.value_or(static_cast<double>(
+                           wgpu::TextureUsage::RenderAttachment)));
+    result.setProperty(runtime, "viewFormats",
+                       JSIConverter<std::vector<wgpu::TextureFormat>>::toJSI(
+                           runtime, arg->viewFormats.value_or(
+                                        std::vector<wgpu::TextureFormat>())));
+    result.setProperty(
+        runtime, "colorSpace",
+        arg->colorSpace == CanvasColorSpace::DisplayP3 ? "display-p3" : "srgb");
+#if defined(__APPLE__) && !TARGET_OS_TV
+    // Left out where it is ignored: that is how an app detects the support.
+    jsi::Object toneMapping(runtime);
+    toneMapping.setProperty(
+        runtime, "mode",
+        arg->toneMappingMode == CanvasToneMappingMode::Extended ? "extended"
+                                                                : "standard");
+    result.setProperty(runtime, "toneMapping", toneMapping);
+#endif
+    result.setProperty(runtime, "alphaMode",
+                       arg->alphaMode == wgpu::CompositeAlphaMode::Premultiplied
+                           ? "premultiplied"
+                           : "opaque");
+    return result;
   }
 };
 

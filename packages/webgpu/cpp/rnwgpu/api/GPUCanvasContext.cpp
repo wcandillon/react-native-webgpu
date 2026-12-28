@@ -70,9 +70,24 @@ void GPUCanvasContext::configure(
 #endif
   surfaceConfiguration.presentMode = wgpu::PresentMode::Fifo;
   _surfaceInfo->configure(surfaceConfiguration, std::move(viewFormats));
+  std::lock_guard<std::mutex> lock(_configurationMutex);
+  _configuration = std::move(configuration);
 }
 
-void GPUCanvasContext::unconfigure() { _surfaceInfo->unconfigure(); }
+void GPUCanvasContext::unconfigure() {
+  _surfaceInfo->unconfigure();
+  std::lock_guard<std::mutex> lock(_configurationMutex);
+  _configuration = nullptr;
+}
+
+std::variant<std::nullptr_t, std::shared_ptr<GPUCanvasConfiguration>>
+GPUCanvasContext::getConfiguration() {
+  std::lock_guard<std::mutex> lock(_configurationMutex);
+  if (!_configuration) {
+    return nullptr;
+  }
+  return _configuration;
+}
 
 std::shared_ptr<GPUTexture> GPUCanvasContext::getCurrentTexture() {
   if (!_surfaceInfo->isConfigured()) {
