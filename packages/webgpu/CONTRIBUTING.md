@@ -52,11 +52,13 @@ Steps to bump to a new Dawn (new Skia milestone `m<N>`):
 
 4. **Map the new feature names.** A milestone usually adds `wgpu::FeatureName` values. Add them to `RNWGPU_FOR_EACH_FEATURE_NAME` in `cpp/rnwgpu/api/GPUFeatures.h`, which is the single list both conversion directions are generated from; `src/__tests__/FeatureNames.spec.ts` diffs it against the installed `webgpu_cpp.h` and fails when one is missing.
 
-5. **Update the compatibility table** in the [React Native Skia documentation](https://wcandillon.github.io/react-native-skia/docs/webgpu) with the new milestone row, so users can pair react-native-webgpu and `react-native-skia` versions. The React Native WebGPU docs link to it rather than keeping a copy.
+5. **Catch up with the spec.** Run `yarn up -R @webgpu/types` for the latest types, then run the tests: `src/__tests__/SpecParity.spec.ts` diffs the flags, interface members, dictionary keys, limits and enum values of the bindings against `@webgpu/types`, and the WGSL language features against Dawn's header. Implement what it reports, or list it there as unsupported with the reason. The app would otherwise get no error: the types accept the member and the native side ignores it.
 
-6. **Build both platforms.** A milestone can also change Dawn's C++ API surface, not just add features — e.g. `chrome-m154` turned `SharedTextureMemory::BeginAccess`/`EndAccess`, `Adapter::GetLimits`, `Device::GetLimits`, and `SharedTextureMemory::GetProperties` from a bool-ish return into `wgpu::Status` (no implicit bool conversion), breaking every `if (!result)` / `if (result)` call site in `cpp/rnwgpu/api/*.cpp`. Building iOS and Android is the way these surface; fix by comparing explicitly (`result == wgpu::Status::Success`).
+6. **Update the compatibility table** in the [React Native Skia documentation](https://wcandillon.github.io/react-native-skia/docs/webgpu) with the new milestone row, so users can pair react-native-webgpu and `react-native-skia` versions. The React Native WebGPU docs link to it rather than keeping a copy.
 
-7. **Verify and commit.** Build and run the example app (see "Development workflow" above for reaching the Tests screen), then commit the release-pin update.
+7. **Build both platforms.** A milestone can also change Dawn's C++ API surface, not just add features — e.g. `chrome-m154` turned `SharedTextureMemory::BeginAccess`/`EndAccess`, `Adapter::GetLimits`, `Device::GetLimits`, and `SharedTextureMemory::GetProperties` from a bool-ish return into `wgpu::Status` (no implicit bool conversion), breaking every `if (!result)` / `if (result)` call site in `cpp/rnwgpu/api/*.cpp`. Building iOS and Android is the way these surface; fix by comparing explicitly (`result == wgpu::Status::Success`).
+
+8. **Verify and commit.** Build and run the example app (see "Development workflow" above for reaching the Tests screen), then commit the release-pin update.
 
 ## Swift Package Manager (preview)
 
