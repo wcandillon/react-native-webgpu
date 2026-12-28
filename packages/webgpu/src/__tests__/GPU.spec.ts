@@ -399,5 +399,7 @@ describe("Adapter", () => {
     expect(result.includes("packed_4x8_integer_dot_product")).toBe(true);
     expect(result.includes("unrestricted_pointer_parameters")).toBe(true);
     expect(result.includes("pointer_composite_access")).toBe(true);
+    // A feature of Dawn that the bindings have no name for.
+    expect(result.includes("")).toBe(false);
   });
 });

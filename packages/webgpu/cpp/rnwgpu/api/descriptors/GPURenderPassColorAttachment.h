@@ -9,6 +9,7 @@
 
 #include "GPUColor.h"
 #include "GPUTextureView.h"
+#include "GPUTextureViewSource.h"
 
 namespace jsi = facebook::jsi;
 
@@ -37,8 +38,7 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPassColorAttachment>> {
       auto value = arg.getObject(runtime);
       if (value.hasProperty(runtime, "view")) {
         auto prop = value.getProperty(runtime, "view");
-        result->view = JSIConverter<std::shared_ptr<GPUTextureView>>::fromJSI(
-            runtime, prop, false);
+        result->view = textureViewFromJSI(runtime, prop);
       }
       if (value.hasProperty(runtime, "depthSlice")) {
         auto prop = value.getProperty(runtime, "depthSlice");
@@ -47,10 +47,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPassColorAttachment>> {
       }
       if (value.hasProperty(runtime, "resolveTarget")) {
         auto prop = value.getProperty(runtime, "resolveTarget");
-        result->resolveTarget = JSIConverter<
-            std::optional<std::shared_ptr<GPUTextureView>>>::fromJSI(runtime,
-                                                                     prop,
-                                                                     false);
+        if (!prop.isUndefined() && !prop.isNull()) {
+          result->resolveTarget = textureViewFromJSI(runtime, prop);
+        }
       }
       if (value.hasProperty(runtime, "clearValue")) {
         auto prop = value.getProperty(runtime, "clearValue");

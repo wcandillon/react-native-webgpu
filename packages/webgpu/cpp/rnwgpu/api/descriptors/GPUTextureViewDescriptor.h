@@ -21,6 +21,8 @@ struct GPUTextureViewDescriptor {
   std::optional<double> mipLevelCount;       // GPUIntegerCoordinate
   std::optional<double> baseArrayLayer;      // GPUIntegerCoordinate
   std::optional<double> arrayLayerCount;     // GPUIntegerCoordinate
+  std::optional<double> usage;               // GPUTextureUsageFlags
+  std::optional<std::string> swizzle;        // string
   std::optional<std::string> label;          // string
 };
 
@@ -72,6 +74,16 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUTextureViewDescriptor>> {
         auto prop = value.getProperty(runtime, "arrayLayerCount");
         result->arrayLayerCount =
             JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
+      }
+      if (value.hasProperty(runtime, "usage")) {
+        auto prop = value.getProperty(runtime, "usage");
+        result->usage =
+            JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
+      }
+      if (value.hasProperty(runtime, "swizzle")) {
+        auto prop = value.getProperty(runtime, "swizzle");
+        result->swizzle = JSIConverter<std::optional<std::string>>::fromJSI(
+            runtime, prop, false);
       }
       if (value.hasProperty(runtime, "label")) {
         auto prop = value.getProperty(runtime, "label");

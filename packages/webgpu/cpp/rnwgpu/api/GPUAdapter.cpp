@@ -409,11 +409,11 @@ std::unordered_set<std::string> GPUAdapter::getFeatures() {
 }
 
 std::shared_ptr<GPUSupportedLimits> GPUAdapter::getLimits() {
-  wgpu::Limits limits{};
-  if (_instance.GetLimits(&limits) != wgpu::Status::Success) {
+  auto limits = GPUSupportedLimits::from(_instance);
+  if (!limits) {
     throw std::runtime_error("Failed to get limits");
   }
-  return std::make_shared<GPUSupportedLimits>(limits);
+  return limits;
 }
 
 std::shared_ptr<GPUAdapterInfo> GPUAdapter::getInfo() {

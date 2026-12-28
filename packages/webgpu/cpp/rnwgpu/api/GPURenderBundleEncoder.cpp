@@ -4,6 +4,7 @@
 #include <string>
 
 #include "Convertors.h"
+#include "Immediates.h"
 
 namespace rnwgpu {
 
@@ -128,4 +129,11 @@ void GPURenderBundleEncoder::drawIndexedIndirect(
   }
   _instance.DrawIndexedIndirect(b, indirectOffset);
 }
+void GPURenderBundleEncoder::setImmediates(uint32_t rangeOffset,
+                                           std::shared_ptr<ArrayBuffer> data,
+                                           std::optional<uint64_t> dataOffset,
+                                           std::optional<uint64_t> dataSize) {
+  rnwgpu::setImmediates(_instance, rangeOffset, data, dataOffset, dataSize);
+}
+
 } // namespace rnwgpu

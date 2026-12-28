@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -46,6 +47,8 @@ public:
   wgpu::TextureDimension getDimension();
   wgpu::TextureFormat getFormat();
   double getUsage();
+  // Undefined on a core device, where views of any dimension can be bound.
+  std::optional<wgpu::TextureViewDimension> getTextureBindingViewDimension();
 
   // Non-spec RN extension: the raw WGPUTexture handle as a BigInt, for
   // pointer-based interop (e.g. Skia's Image.MakeImageFromNativeTexture).
@@ -76,6 +79,8 @@ public:
     installGetter(runtime, prototype, "dimension", &GPUTexture::getDimension);
     installGetter(runtime, prototype, "format", &GPUTexture::getFormat);
     installGetter(runtime, prototype, "usage", &GPUTexture::getUsage);
+    installGetter(runtime, prototype, "textureBindingViewDimension",
+                  &GPUTexture::getTextureBindingViewDimension);
     installGetterSetter(runtime, prototype, "label", &GPUTexture::getLabel,
                         &GPUTexture::setLabel);
   }

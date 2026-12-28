@@ -9,6 +9,7 @@
 #include "GPUExternalTexture.h"
 #include "GPUSampler.h"
 #include "GPUTextureView.h"
+#include "GPUTextureViewSource.h"
 #include "JSIConverter.h"
 #include "WGPULogger.h"
 
@@ -46,6 +47,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupEntry>> {
           } else if (obj.hasNativeState<rnwgpu::GPUTextureView>(runtime)) {
             result->textureView =
                 obj.getNativeState<rnwgpu::GPUTextureView>(runtime);
+          } else if (obj.hasNativeState<rnwgpu::GPUTexture>(runtime)) {
+            // A texture stands for its default view.
+            result->textureView = textureViewFromJSI(runtime, prop);
           } else if (obj.hasNativeState<rnwgpu::GPUExternalTexture>(runtime)) {
             result->externalTexture =
                 obj.getNativeState<rnwgpu::GPUExternalTexture>(runtime);

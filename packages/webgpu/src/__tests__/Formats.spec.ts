@@ -101,4 +101,39 @@ describe("Formats", () => {
     });
     expect(result).toBe("");
   });
+
+  it("accepts the snorm10-10-10-2 vertex format", async () => {
+    // The reference browser is older than the format.
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const message = await client.eval(({ device }) => {
+      const module = device.createShaderModule({
+        code: `
+          @vertex fn vs(@location(0) p: vec4f) -> @builtin(position) vec4f {
+            return p;
+          }
+          @fragment fn fs() -> @location(0) vec4f { return vec4f(1); }
+        `,
+      });
+      device.pushErrorScope("validation");
+      device.createRenderPipeline({
+        layout: "auto",
+        vertex: {
+          module,
+          buffers: [
+            {
+              arrayStride: 4,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: "snorm10-10-10-2" },
+              ],
+            },
+          ],
+        },
+        fragment: { module, targets: [{ format: "rgba8unorm" }] },
+      });
+      return device.popErrorScope().then((error) => error?.message ?? null);
+    });
+    expect(message).toBe(null);
+  });
 });

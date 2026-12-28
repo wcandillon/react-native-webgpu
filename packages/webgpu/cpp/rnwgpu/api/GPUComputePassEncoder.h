@@ -12,6 +12,7 @@
 
 #include "webgpu/webgpu_cpp.h"
 
+#include "ArrayBuffer.h"
 #include "GPUBindGroup.h"
 #include "GPUBuffer.h"
 #include "GPUComputePipeline.h"
@@ -45,6 +46,9 @@ public:
       uint32_t index,
       std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
       std::optional<std::vector<uint32_t>> dynamicOffsets);
+  void setImmediates(uint32_t rangeOffset, std::shared_ptr<ArrayBuffer> data,
+                     std::optional<uint64_t> dataOffset,
+                     std::optional<uint64_t> dataSize);
 
   std::string getLabel() { return _label; }
   void setLabel(const std::string &label) {
@@ -70,6 +74,8 @@ public:
                   &GPUComputePassEncoder::insertDebugMarker);
     installMethod(runtime, prototype, "setBindGroup",
                   &GPUComputePassEncoder::setBindGroup);
+    installMethod(runtime, prototype, "setImmediates",
+                  &GPUComputePassEncoder::setImmediates);
     installGetterSetter(runtime, prototype, "label",
                         &GPUComputePassEncoder::getLabel,
                         &GPUComputePassEncoder::setLabel);

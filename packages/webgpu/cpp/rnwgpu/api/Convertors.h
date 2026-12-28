@@ -387,6 +387,8 @@ public:
     if (in.requiredLimits.has_value()) {
       const auto &limits = in.requiredLimits.value();
       auto *requiredLimits = Allocate<wgpu::Limits>();
+      auto *compatLimits = Allocate<wgpu::CompatibilityModeLimits>();
+      requiredLimits->nextInChain = compatLimits;
       for (const auto &[key, value] : limits) {
         if (key == "maxTextureDimension1D") {
           requiredLimits->maxTextureDimension1D = value;
@@ -450,6 +452,16 @@ public:
           requiredLimits->maxComputeWorkgroupSizeZ = value;
         } else if (key == "maxComputeWorkgroupsPerDimension") {
           requiredLimits->maxComputeWorkgroupsPerDimension = value;
+        } else if (key == "maxImmediateSize") {
+          requiredLimits->maxImmediateSize = value;
+        } else if (key == "maxStorageBuffersInVertexStage") {
+          compatLimits->maxStorageBuffersInVertexStage = value;
+        } else if (key == "maxStorageBuffersInFragmentStage") {
+          compatLimits->maxStorageBuffersInFragmentStage = value;
+        } else if (key == "maxStorageTexturesInVertexStage") {
+          compatLimits->maxStorageTexturesInVertexStage = value;
+        } else if (key == "maxStorageTexturesInFragmentStage") {
+          compatLimits->maxStorageTexturesInFragmentStage = value;
         }
       }
       out.requiredLimits = requiredLimits;
@@ -521,6 +533,7 @@ public:
                              const GPUPipelineLayoutDescriptor &in) {
     return Convert(out.bindGroupLayouts, out.bindGroupLayoutCount,
                    in.bindGroupLayouts) &&
+           Convert(out.immediateSize, in.immediateSize) &&
            Convert(out.label, in.label);
   }
 
@@ -672,6 +685,12 @@ public:
         return false;
       }
     }
+    if (in.textureBindingViewDimension.has_value()) {
+      auto *chain = Allocate<wgpu::TextureBindingViewDimension>();
+      chain->textureBindingViewDimension =
+          in.textureBindingViewDimension.value();
+      out.nextInChain = chain;
+    }
     return Convert(out.size, in.size) &&
            Convert(out.mipLevelCount, in.mipLevelCount) &&
            Convert(out.sampleCount, in.sampleCount) &&
@@ -682,6 +701,16 @@ public:
 
   [[nodiscard]] bool Convert(wgpu::TextureViewDescriptor &out,
                              const GPUTextureViewDescriptor &in) {
+    // Chained only when it does something: Dawn wants the
+    // "texture-component-swizzle" feature as soon as the struct is there.
+    if (in.swizzle.has_value()) {
+      auto swizzle = ConvertSwizzle(in.swizzle.value());
+      if (in.swizzle.value() != "rgba") {
+        auto *chain = Allocate<wgpu::TextureComponentSwizzleDescriptor>();
+        chain->swizzle = swizzle;
+        out.nextInChain = chain;
+      }
+    }
     return Convert(out.format, in.format) &&
            Convert(out.dimension, in.dimension) &&
            Convert(out.aspect, in.aspect) &&
@@ -689,7 +718,7 @@ public:
            Convert(out.mipLevelCount, in.mipLevelCount) &&
            Convert(out.baseArrayLayer, in.baseArrayLayer) &&
            Convert(out.arrayLayerCount, in.arrayLayerCount) &&
-           Convert(out.label, in.label);
+           Convert(out.usage, in.usage) && Convert(out.label, in.label);
   }
 
   [[nodiscard]] bool Convert(wgpu::VertexAttribute &out,
@@ -785,6 +814,39 @@ public:
   }
 
 private:
+  static wgpu::TextureComponentSwizzle
+  ConvertSwizzle(const std::string &swizzle) {
+    const auto component = [&](size_t i) {
+      switch (i < swizzle.size() ? swizzle[i] : '\0') {
+      case 'r':
+        return wgpu::ComponentSwizzle::R;
+      case 'g':
+        return wgpu::ComponentSwizzle::G;
+      case 'b':
+        return wgpu::ComponentSwizzle::B;
+      case 'a':
+        return wgpu::ComponentSwizzle::A;
+      case '0':
+        return wgpu::ComponentSwizzle::Zero;
+      case '1':
+        return wgpu::ComponentSwizzle::One;
+      default:
+        // A TypeError in JS, as the spec asks.
+        throw RangeTypeError("The swizzle '" + swizzle +
+                             "' does not match [rgba01]{4}.");
+      }
+    };
+    if (swizzle.size() > 4) {
+      component(swizzle.size());
+    }
+    wgpu::TextureComponentSwizzle result;
+    result.r = component(0);
+    result.g = component(1);
+    result.b = component(2);
+    result.a = component(3);
+    return result;
+  }
+
   char *ConvertStringReplacingNull(std::string_view in) {
     char *out = Allocate<char>(in.size() + 1);
     out[in.size()] = '\0';

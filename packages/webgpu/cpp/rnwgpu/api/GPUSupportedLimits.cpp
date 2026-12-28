@@ -126,4 +126,24 @@ double GPUSupportedLimits::getMaxComputeWorkgroupsPerDimension() {
   return _instance.maxComputeWorkgroupsPerDimension;
 }
 
+double GPUSupportedLimits::getMaxImmediateSize() {
+  return _instance.maxImmediateSize;
+}
+
+double GPUSupportedLimits::getMaxStorageBuffersInVertexStage() {
+  return _compat.maxStorageBuffersInVertexStage;
+}
+
+double GPUSupportedLimits::getMaxStorageBuffersInFragmentStage() {
+  return _compat.maxStorageBuffersInFragmentStage;
+}
+
+double GPUSupportedLimits::getMaxStorageTexturesInVertexStage() {
+  return _compat.maxStorageTexturesInVertexStage;
+}
+
+double GPUSupportedLimits::getMaxStorageTexturesInFragmentStage() {
+  return _compat.maxStorageTexturesInFragmentStage;
+}
+
 } // namespace rnwgpu

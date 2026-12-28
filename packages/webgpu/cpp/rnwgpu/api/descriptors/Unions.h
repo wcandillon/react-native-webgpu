@@ -1535,6 +1535,8 @@ inline void convertJSUnionToEnum(const std::string &inUnion,
     *outEnum = wgpu::VertexFormat::Sint32x4;
   } else if (inUnion == "unorm10-10-10-2") {
     *outEnum = wgpu::VertexFormat::Unorm10_10_10_2;
+  } else if (inUnion == "snorm10-10-10-2") {
+    *outEnum = wgpu::VertexFormat::Snorm10_10_10_2;
   } else if (inUnion == "unorm8x4-bgra") {
     *outEnum = wgpu::VertexFormat::Unorm8x4BGRA;
   } else {
@@ -1664,6 +1666,9 @@ inline void convertEnumToJSUnion(wgpu::VertexFormat inEnum,
     break;
   case wgpu::VertexFormat::Unorm10_10_10_2:
     *outUnion = "unorm10-10-10-2";
+    break;
+  case wgpu::VertexFormat::Snorm10_10_10_2:
+    *outUnion = "snorm10-10-10-2";
     break;
   case wgpu::VertexFormat::Unorm8x4BGRA:
     *outUnion = "unorm8x4-bgra";
