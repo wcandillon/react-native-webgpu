@@ -265,4 +265,126 @@ describe("Texture", () => {
     // Should be green (from layer 1), not red (from layer 0)
     expect(result).toEqual([0, 255, 0, 255]);
   });
+  it("renders with transient MSAA and depth attachments", async () => {
+    const result = await client.eval(
+      ({ device, shaders: { triangleVertWGSL, redFragWGSL } }) => {
+        const size = 64;
+        const bytesPerRow = 256;
+        device.pushErrorScope("validation");
+        const target = device.createTexture({
+          size: [size, size],
+          format: "rgba8unorm",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        });
+        const usage =
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TRANSIENT_ATTACHMENT;
+        const color = device.createTexture({
+          size: [size, size],
+          sampleCount: 4,
+          format: "rgba8unorm",
+          usage,
+        });
+        const depth = device.createTexture({
+          size: [size, size],
+          sampleCount: 4,
+          format: "depth24plus",
+          usage,
+        });
+        const pipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: {
+            module: device.createShaderModule({ code: triangleVertWGSL }),
+          },
+          fragment: {
+            module: device.createShaderModule({ code: redFragWGSL }),
+            targets: [{ format: "rgba8unorm" }],
+          },
+          depthStencil: {
+            format: "depth24plus",
+            depthWriteEnabled: true,
+            depthCompare: "less",
+          },
+          multisample: { count: 4 },
+        });
+        const encoder = device.createCommandEncoder();
+        // The content of a transient attachment only lives in the pass: it is
+        // cleared and discarded, and the color is resolved into the target.
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: color.createView(),
+              resolveTarget: target.createView(),
+              clearValue: [0, 0, 1, 1],
+              loadOp: "clear",
+              storeOp: "discard",
+            },
+          ],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 1,
+            depthLoadOp: "clear",
+            depthStoreOp: "discard",
+          },
+        });
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+        pass.end();
+        const output = device.createBuffer({
+          size: bytesPerRow * size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        encoder.copyTextureToBuffer(
+          { texture: target },
+          { buffer: output, bytesPerRow },
+          [size, size],
+        );
+        device.queue.submit([encoder.finish()]);
+        return device.popErrorScope().then((error) => {
+          if (error) {
+            throw new Error(error.message);
+          }
+          return output.mapAsync(GPUMapMode.READ).then(() => {
+            const data = new Uint8Array(output.getMappedRange());
+            const pixel = (x: number, y: number) =>
+              Array.from(
+                data.slice(
+                  y * bytesPerRow + x * 4,
+                  y * bytesPerRow + x * 4 + 4,
+                ),
+              );
+            return {
+              usages: [color.usage, depth.usage],
+              center: pixel(size / 2, size / 2),
+              corner: pixel(0, 0),
+            };
+          });
+        });
+      },
+    );
+    expect(result).toEqual({
+      usages: [48, 48],
+      center: [255, 0, 0, 255],
+      corner: [0, 0, 255, 255],
+    });
+  });
+  it("rejects a transient attachment that is also sampled", async () => {
+    // Fails if the flag is missing from GPUTextureUsage: the usage is then the
+    // valid RENDER_ATTACHMENT | TEXTURE_BINDING.
+    const isValidationError = await client.eval(({ device }) => {
+      device.pushErrorScope("validation");
+      device.createTexture({
+        size: [4, 4],
+        format: "rgba8unorm",
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TRANSIENT_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING,
+      });
+      return device
+        .popErrorScope()
+        .then((error) => error instanceof GPUValidationError);
+    });
+    expect(isValidationError).toBe(true);
+  });
 });

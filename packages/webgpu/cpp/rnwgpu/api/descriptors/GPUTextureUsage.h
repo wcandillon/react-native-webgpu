@@ -22,6 +22,9 @@ public:
                     static_cast<double>(wgpu::TextureUsage::StorageBinding));
     obj.setProperty(runtime, "RENDER_ATTACHMENT",
                     static_cast<double>(wgpu::TextureUsage::RenderAttachment));
+    obj.setProperty(
+        runtime, "TRANSIENT_ATTACHMENT",
+        static_cast<double>(wgpu::TextureUsage::TransientAttachment));
     return obj;
   }
 };
