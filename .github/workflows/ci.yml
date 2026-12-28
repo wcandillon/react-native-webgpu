@@ -175,6 +175,11 @@ jobs:
           # setting no longer reaches it. RCTBundleURLProvider reads the
           # RCT_jsLocation user default first, and `-key value` launch
           # arguments land in the user defaults.
+          #
+          # The app is built with AddressSanitizer, which aborts on an
+          # allocation that is too large. The option has it return null, as
+          # malloc does, for the test of a buffer that cannot be mapped.
+          SIMCTL_CHILD_ASAN_OPTIONS=allocator_may_return_null=1 \
           xcrun simctl launch "$IOS_SIMULATOR_UDID" com.microsoft.ReactTestApp \
             -RCT_jsLocation "localhost:$METRO_PORT"
 
