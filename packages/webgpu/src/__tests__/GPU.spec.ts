@@ -409,6 +409,10 @@ describe("Adapter", () => {
     expect(result.maxTextureDimension3D).toBeGreaterThanOrEqual(256);
   });
   it("serializes prototype getters via JSON.stringify (toJSON)", async () => {
+    // Ours: the objects of a browser have no toJSON().
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
     const result = await client.eval(({ gpu }) => {
       return gpu.requestAdapter().then((adapter) => {
         const limits = JSON.parse(JSON.stringify(adapter!.limits));
