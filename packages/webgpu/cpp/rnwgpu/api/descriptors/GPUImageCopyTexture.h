@@ -31,8 +31,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUImageCopyTexture>> {
     auto result = std::make_unique<rnwgpu::GPUImageCopyTexture>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "texture")) {
-        auto prop = value.getProperty(runtime, "texture");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPUTexelCopyTextureInfo", "texture");
         result->texture = JSIConverter<std::shared_ptr<GPUTexture>>::fromJSI(
             runtime, prop, false);
       }
@@ -53,6 +54,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUImageCopyTexture>> {
             JSIConverter<std::optional<wgpu::TextureAspect>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUTexelCopyTextureInfo");
     }
 
     return result;

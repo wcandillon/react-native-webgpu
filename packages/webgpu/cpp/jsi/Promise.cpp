@@ -1,4 +1,5 @@
 #include "Promise.h"
+#include "JSErrors.h"
 #include <future>
 #include <jsi/jsi.h>
 #include <memory>
@@ -36,9 +37,8 @@ void Promise::resolve(jsi::Value&& result) {
   _resolver.call(runtime, std::move(result));
 }
 
-void Promise::reject(std::string message) {
-  jsi::JSError error(runtime, message);
-  _rejecter.call(runtime, error.value());
+void Promise::reject(const NamedError& error) {
+  _rejecter.call(runtime, makeJSError(runtime, error));
 }
 
 void Promise::reject(const jsi::JSError& error) {

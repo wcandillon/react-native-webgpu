@@ -30,30 +30,25 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUColor>> {
       auto value = arg.getObject(runtime);
       if (value.isArray(runtime)) {
         auto array = value.getArray(runtime);
-        if (array.size(runtime) >= 4) {
-          result->r = array.getValueAtIndex(runtime, 0).getNumber();
-          result->g = array.getValueAtIndex(runtime, 1).getNumber();
-          result->b = array.getValueAtIndex(runtime, 2).getNumber();
-          result->a = array.getValueAtIndex(runtime, 3).getNumber();
+        if (array.size(runtime) != 4) {
+          throw RangeTypeError("A GPUColor sequence must have 4 elements.");
         }
+        result->r = array.getValueAtIndex(runtime, 0).asNumber();
+        result->g = array.getValueAtIndex(runtime, 1).asNumber();
+        result->b = array.getValueAtIndex(runtime, 2).asNumber();
+        result->a = array.getValueAtIndex(runtime, 3).asNumber();
       } else {
-        if (value.hasProperty(runtime, "r")) {
-          auto prop = value.getProperty(runtime, "r");
-          result->r = JSIConverter<double>::fromJSI(runtime, prop, false);
-        }
-        if (value.hasProperty(runtime, "g")) {
-          auto prop = value.getProperty(runtime, "g");
-          result->g = JSIConverter<double>::fromJSI(runtime, prop, false);
-        }
-        if (value.hasProperty(runtime, "b")) {
-          auto prop = value.getProperty(runtime, "b");
-          result->b = JSIConverter<double>::fromJSI(runtime, prop, false);
-        }
-        if (value.hasProperty(runtime, "a")) {
-          auto prop = value.getProperty(runtime, "a");
-          result->a = JSIConverter<double>::fromJSI(runtime, prop, false);
-        }
+        result->r =
+            getRequiredProperty(runtime, value, "GPUColorDict", "r").asNumber();
+        result->g =
+            getRequiredProperty(runtime, value, "GPUColorDict", "g").asNumber();
+        result->b =
+            getRequiredProperty(runtime, value, "GPUColorDict", "b").asNumber();
+        result->a =
+            getRequiredProperty(runtime, value, "GPUColorDict", "a").asNumber();
       }
+    } else {
+      throwNotADictionary("GPUColor");
     }
 
     return result;

@@ -29,12 +29,14 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBufferDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUBufferDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "size")) {
-        auto prop = value.getProperty(runtime, "size");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUBufferDescriptor", "size");
         result->size = JSIConverter<double>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "usage")) {
-        auto prop = value.getProperty(runtime, "usage");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUBufferDescriptor", "usage");
         result->usage = JSIConverter<double>::fromJSI(runtime, prop, false);
       }
       if (value.hasProperty(runtime, "mappedAtCreation")) {
@@ -47,6 +49,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBufferDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUBufferDescriptor");
     }
 
     return result;

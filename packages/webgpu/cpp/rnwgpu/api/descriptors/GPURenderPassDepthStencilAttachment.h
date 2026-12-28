@@ -39,8 +39,9 @@ struct JSIConverter<
         std::make_unique<rnwgpu::GPURenderPassDepthStencilAttachment>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "view")) {
-        auto prop = value.getProperty(runtime, "view");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderPassDepthStencilAttachment", "view");
         result->view = textureViewFromJSI(runtime, prop);
       }
       if (value.hasProperty(runtime, "depthClearValue")) {
@@ -87,6 +88,8 @@ struct JSIConverter<
         result->stencilReadOnly =
             JSIConverter<std::optional<bool>>::fromJSI(runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPURenderPassDepthStencilAttachment");
     }
 
     return result;

@@ -40,13 +40,15 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUCanvasConfiguration>> {
     auto result = std::make_unique<rnwgpu::GPUCanvasConfiguration>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "device")) {
-        auto prop = value.getProperty(runtime, "device");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPUCanvasConfiguration", "device");
         result->device = JSIConverter<std::shared_ptr<GPUDevice>>::fromJSI(
             runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "format")) {
-        auto prop = value.getProperty(runtime, "format");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPUCanvasConfiguration", "format");
         result->format =
             JSIConverter<wgpu::TextureFormat>::fromJSI(runtime, prop, false);
       }
@@ -109,6 +111,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUCanvasConfiguration>> {
           }
         }
       }
+    } else {
+      throwNotADictionary("GPUCanvasConfiguration");
     }
 
     return result;

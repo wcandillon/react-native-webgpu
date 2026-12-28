@@ -38,14 +38,16 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUFragmentState>> {
     auto result = std::make_unique<rnwgpu::GPUFragmentState>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "targets")) {
-        auto prop = value.getProperty(runtime, "targets");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUFragmentState", "targets");
         result->targets = JSIConverter<std::vector<std::variant<
             std::nullptr_t, std::shared_ptr<GPUColorTargetState>>>>::
             fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "module")) {
-        auto prop = value.getProperty(runtime, "module");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUFragmentState", "module");
         result->module =
             JSIConverter<std::shared_ptr<GPUShaderModule>>::fromJSI(
                 runtime, prop, false);
@@ -61,6 +63,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUFragmentState>> {
             JSIConverter<std::optional<std::map<std::string, double>>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUFragmentState");
     }
 
     return result;

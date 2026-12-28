@@ -43,12 +43,14 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupLayoutEntry>> {
     auto result = std::make_unique<rnwgpu::GPUBindGroupLayoutEntry>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "binding")) {
-        auto prop = value.getProperty(runtime, "binding");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPUBindGroupLayoutEntry", "binding");
         result->binding = JSIConverter<double>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "visibility")) {
-        auto prop = value.getProperty(runtime, "visibility");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUBindGroupLayoutEntry", "visibility");
         result->visibility =
             JSIConverter<double>::fromJSI(runtime, prop, false);
       }
@@ -84,6 +86,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupLayoutEntry>> {
                                                                         prop,
                                                                         false);
       }
+    } else {
+      throwNotADictionary("GPUBindGroupLayoutEntry");
     }
 
     return result;

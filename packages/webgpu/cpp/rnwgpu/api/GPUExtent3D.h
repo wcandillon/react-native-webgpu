@@ -22,13 +22,11 @@ template <> struct JSIConverter<std::shared_ptr<GPUExtent3D>> {
       if (arg.getObject(runtime).isArray(runtime)) {
         auto array = arg.getObject(runtime).asArray(runtime);
         auto size = array.size(runtime);
-        if (size == 0) {
-          throw std::runtime_error(
-              "Expected an array of size >1 for GPUTExtent3D");
+        if (size < 1 || size > 3) {
+          throw RangeTypeError(
+              "A GPUExtent3D sequence must have 1, 2 or 3 elements.");
         }
-        if (size > 0) {
-          result->width = array.getValueAtIndex(runtime, 0).asNumber();
-        }
+        result->width = array.getValueAtIndex(runtime, 0).asNumber();
         if (size > 1) {
           result->height = array.getValueAtIndex(runtime, 1).asNumber();
         }
@@ -38,11 +36,9 @@ template <> struct JSIConverter<std::shared_ptr<GPUExtent3D>> {
         }
       } else {
         auto object = arg.getObject(runtime);
-        if (object.hasProperty(runtime, "width")) {
-          result->width = object.getProperty(runtime, "width").asNumber();
-        } else {
-          throw std::runtime_error("Property GPUTExtent3D::width is required");
-        }
+        result->width =
+            getRequiredProperty(runtime, object, "GPUExtent3DDict", "width")
+                .asNumber();
         if (object.hasProperty(runtime, "height")) {
           result->height = object.getProperty(runtime, "height").asNumber();
         }
@@ -52,7 +48,7 @@ template <> struct JSIConverter<std::shared_ptr<GPUExtent3D>> {
         }
       }
     } else {
-      throw std::runtime_error("Expected an object for GPUTExtent3D");
+      throwNotADictionary("GPUExtent3D");
     }
     return result;
   }

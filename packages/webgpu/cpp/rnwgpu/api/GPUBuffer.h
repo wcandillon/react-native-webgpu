@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,6 +39,10 @@ public:
 public:
   std::string getBrand() { return CLASS_NAME; }
 
+  // The promise settles on the calling runtime in a later turn, and the
+  // buffer is pending until it does: an unmap() or destroy() before that
+  // rejects it with an AbortError, even when Dawn has mapped the buffer
+  // already (which it does within the call for an idle buffer).
   async::AsyncTaskHandle mapAsync(jsi::Runtime &runtime, uint64_t modeIn,
                                   std::optional<uint64_t> offset,
                                   std::optional<uint64_t> size);
@@ -82,6 +87,30 @@ public:
   }
 
 private:
+  // A mapAsync() whose promise has not settled. Shared with its callback,
+  // which Dawn calls on any thread.
+  struct PendingMap {
+    enum class State { Pending, Settled, Aborted };
+    std::atomic<State> state{State::Pending};
+
+    // Whether this call is the one that ends the pending state.
+    bool finish(State result) {
+      auto expected = State::Pending;
+      return state.compare_exchange_strong(expected, result);
+    }
+  };
+  // Both with _mappingsMutex held.
+  bool isMapPending() const {
+    return _pendingMap != nullptr &&
+           _pendingMap->state.load() == PendingMap::State::Pending;
+  }
+  void abortPendingMap() {
+    if (_pendingMap != nullptr) {
+      _pendingMap->finish(PendingMap::State::Aborted);
+      _pendingMap.reset();
+    }
+  }
+
   wgpu::Buffer _instance;
   std::shared_ptr<async::RuntimeContext> _async;
   // Has the buffer's device asked while a mapAsync() is in flight.
@@ -120,8 +149,9 @@ private:
     }
   };
   // A buffer can be reached from several runtimes, hence from several threads.
-  // Guards the four members below.
+  // Guards the five members below.
   std::mutex _mappingsMutex;
+  std::shared_ptr<PendingMap> _pendingMap;
   std::vector<Mapping> _mappings;
   // As large as the buffer, made by the first read mapping. Only the ranges
   // handed out are ever written to, so the rest of it costs no memory.

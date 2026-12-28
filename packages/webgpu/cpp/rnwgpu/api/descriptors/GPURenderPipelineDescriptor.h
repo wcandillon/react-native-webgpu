@@ -44,8 +44,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPipelineDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPURenderPipelineDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "vertex")) {
-        auto prop = value.getProperty(runtime, "vertex");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderPipelineDescriptor", "vertex");
         result->vertex = JSIConverter<std::shared_ptr<GPUVertexState>>::fromJSI(
             runtime, prop, false);
       }
@@ -75,8 +76,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPipelineDescriptor>> {
                                                                        prop,
                                                                        false);
       }
-      if (value.hasProperty(runtime, "layout")) {
-        auto prop = value.getProperty(runtime, "layout");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderPipelineDescriptor", "layout");
         if (prop.isNull() || prop.isString()) {
           result->layout = nullptr;
         } else {
@@ -90,6 +92,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPipelineDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPURenderPipelineDescriptor");
     }
 
     return result;

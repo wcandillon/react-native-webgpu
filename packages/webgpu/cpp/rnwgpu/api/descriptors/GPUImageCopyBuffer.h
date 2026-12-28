@@ -30,8 +30,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUImageCopyBuffer>> {
     auto result = std::make_unique<rnwgpu::GPUImageCopyBuffer>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "buffer")) {
-        auto prop = value.getProperty(runtime, "buffer");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPUTexelCopyBufferInfo", "buffer");
         result->buffer = JSIConverter<std::shared_ptr<GPUBuffer>>::fromJSI(
             runtime, prop, false);
       }
@@ -50,6 +51,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUImageCopyBuffer>> {
         result->rowsPerImage =
             JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUTexelCopyBufferInfo");
     }
 
     return result;

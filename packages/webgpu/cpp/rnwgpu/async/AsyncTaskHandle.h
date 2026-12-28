@@ -8,6 +8,8 @@
 
 #include <jsi/jsi.h>
 
+#include "rnwgpu/NamedError.h"
+
 namespace rnwgpu {
 class Promise;
 }
@@ -33,7 +35,8 @@ public:
   using ValueFactory =
       std::function<facebook::jsi::Value(facebook::jsi::Runtime &)>;
   using ResolveFunction = std::function<void(ValueFactory)>;
-  using RejectFunction = std::function<void(std::string)>;
+  // Takes a bare message too, which rejects with a plain Error.
+  using RejectFunction = std::function<void(NamedError)>;
 
   AsyncTaskHandle();
 

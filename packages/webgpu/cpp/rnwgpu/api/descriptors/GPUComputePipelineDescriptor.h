@@ -33,14 +33,16 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUComputePipelineDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUComputePipelineDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "compute")) {
-        auto prop = value.getProperty(runtime, "compute");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUComputePipelineDescriptor", "compute");
         result->compute =
             JSIConverter<std::shared_ptr<GPUProgrammableStage>>::fromJSI(
                 runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "layout")) {
-        auto prop = value.getProperty(runtime, "layout");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUComputePipelineDescriptor", "layout");
         if (prop.isNull() || prop.isString()) {
           result->layout = nullptr;
         } else {
@@ -54,6 +56,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUComputePipelineDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUComputePipelineDescriptor");
     }
 
     return result;

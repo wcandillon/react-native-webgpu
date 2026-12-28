@@ -20,6 +20,13 @@ const UNSUPPORTED_KEYS: Record<string, string> = {
   "GPURequestAdapterOptions.xrCompatible": "there is no WebXR in React Native",
 };
 
+// Required members that are not checked with getRequiredProperty().
+const UNCHECKED_KEYS: Record<string, string> = {
+  "GPUCopyExternalImageSourceInfo.source": "has checks of its own",
+  "GPUExternalTextureDescriptor.source": "has checks of its own",
+  "GPUUncapturedErrorEventInit.error": "never read from JS",
+};
+
 // Enum values the native side does not compare with.
 const DEFAULT_VALUES = [
   "GPUAutoLayoutMode auto", // any layout that is not a GPUPipelineLayout
@@ -87,7 +94,7 @@ typesSource.forEachChild((node) => {
 
 // The members the WebGPU types declare, inherited ones included, but not those
 // of Error, EventTarget or lib.dom.
-const membersOf = (name: string) =>
+const propertiesOf = (name: string) =>
   checker
     .getTypeAtLocation(interfaces.get(name)!)
     .getProperties()
@@ -96,8 +103,15 @@ const membersOf = (name: string) =>
         (declaration) => declaration.getSourceFile() === typesSource,
       ),
     )
-    .map((property) => property.name)
-    .filter((member) => !member.startsWith("__"));
+    .filter((property) => !property.name.startsWith("__"));
+
+const membersOf = (name: string) =>
+  propertiesOf(name).map((property) => property.name);
+
+const requiredMembersOf = (name: string) =>
+  propertiesOf(name)
+    .filter((property) => !(property.flags & ts.SymbolFlags.Optional))
+    .map((property) => property.name);
 
 const FLAGS = [
   "GPUBufferUsage",
@@ -148,7 +162,20 @@ const readKeys = (name: string) => {
   );
   return source === ""
     ? null
-    : matches(source, /[gs]etProperty\(\s*runtime,\s*"(\w+)"/g);
+    : [
+        ...matches(source, /[gs]etProperty\(\s*runtime,\s*"(\w+)"/g),
+        ...matches(source, REQUIRED_READ),
+      ];
+};
+
+// getRequiredProperty(runtime, value, "Dictionary", "member")
+const REQUIRED_READ = /getRequiredProperty\([^"]*"\w+",\s*"(\w+)"/g;
+
+const readRequiredKeys = (name: string) => {
+  const source = readIfExists(
+    path.join(apiDir, "descriptors", `${RENAMED[name] ?? name}.h`),
+  );
+  return source === "" ? null : matches(source, REQUIRED_READ);
 };
 
 describe("Spec parity", () => {
@@ -188,6 +215,19 @@ describe("Spec parity", () => {
     expect(missingMembers(dictionaryNames, readKeys, UNSUPPORTED_KEYS)).toEqual(
       [],
     );
+  });
+
+  it("rejects a dictionary without a required member", () => {
+    const unchecked = dictionaryNames.flatMap((name) => {
+      const checked = readRequiredKeys(name);
+      return checked === null
+        ? []
+        : requiredMembersOf(name)
+            .filter((member) => !checked.includes(member))
+            .map((member) => `${name}.${member}`)
+            .filter((member) => !(member in UNCHECKED_KEYS));
+    });
+    expect(unchecked).toEqual([]);
   });
 
   it("accepts every limit in requiredLimits", () => {

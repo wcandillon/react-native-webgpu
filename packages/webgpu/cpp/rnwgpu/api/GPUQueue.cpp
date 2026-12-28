@@ -60,7 +60,8 @@ void GPUQueue::writeBuffer(std::shared_ptr<GPUBuffer> buffer,
   // elements of the typed arrays.
   if (dataOffsetElements >
       static_cast<uint64_t>(src.size / src.bytesPerElement)) {
-    throw std::runtime_error("dataOffset is larger than data's size.");
+    throw NamedError("OperationError",
+                     "dataOffset is larger than data's size.");
     return;
   }
   uint64_t dataOffset = dataOffsetElements.value_or(0) * src.bytesPerElement;
@@ -74,19 +75,20 @@ void GPUQueue::writeBuffer(std::shared_ptr<GPUBuffer> buffer,
   if (sizeElements.has_value()) {
     if (sizeElements.value() >
         std::numeric_limits<uint64_t>::max() / src.bytesPerElement) {
-      throw std::runtime_error("size overflows.");
+      throw NamedError("OperationError", "size overflows.");
       return;
     }
     size64 = sizeElements.value() * src.bytesPerElement;
   }
 
   if (size64 > static_cast<uint64_t>(src.size)) {
-    throw std::runtime_error("size + dataOffset is larger than data's size.");
+    throw NamedError("OperationError",
+                     "size + dataOffset is larger than data's size.");
     return;
   }
 
   if (size64 % 4 != 0) {
-    throw std::runtime_error("size is not a multiple of 4 bytes.");
+    throw NamedError("OperationError", "size is not a multiple of 4 bytes.");
 
     return;
   }

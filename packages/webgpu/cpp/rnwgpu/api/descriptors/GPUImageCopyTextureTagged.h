@@ -46,8 +46,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUImageCopyTextureTagged>> {
         result->premultipliedAlpha =
             JSIConverter<std::optional<bool>>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "texture")) {
-        auto prop = value.getProperty(runtime, "texture");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUCopyExternalImageDestInfo", "texture");
         result->texture = JSIConverter<std::shared_ptr<GPUTexture>>::fromJSI(
             runtime, prop, false);
       }
@@ -68,6 +69,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUImageCopyTextureTagged>> {
             JSIConverter<std::optional<wgpu::TextureAspect>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUCopyExternalImageDestInfo");
     }
 
     return result;

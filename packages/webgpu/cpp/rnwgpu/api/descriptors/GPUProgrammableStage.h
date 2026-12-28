@@ -32,8 +32,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUProgrammableStage>> {
     auto result = std::make_unique<rnwgpu::GPUProgrammableStage>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "module")) {
-        auto prop = value.getProperty(runtime, "module");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUProgrammableStage",
+                                        "module");
         result->module =
             JSIConverter<std::shared_ptr<GPUShaderModule>>::fromJSI(
                 runtime, prop, false);
@@ -49,6 +50,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUProgrammableStage>> {
             JSIConverter<std::optional<std::map<std::string, double>>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUProgrammableStage");
     }
 
     return result;

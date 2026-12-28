@@ -70,7 +70,7 @@ public:
             std::optional<uint32_t> firstInstance);
   void drawIndexed(uint32_t indexCount, std::optional<uint32_t> instanceCount,
                    std::optional<uint32_t> firstIndex,
-                   std::optional<double> baseVertex,
+                   std::optional<int32_t> baseVertex,
                    std::optional<uint32_t> firstInstance);
   void drawIndirect(std::shared_ptr<GPUBuffer> indirectBuffer,
                     uint64_t indirectOffset);

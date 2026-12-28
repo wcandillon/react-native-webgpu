@@ -1,6 +1,7 @@
 #include "GPUShaderModule.h"
 
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "JSIConverter.h"
@@ -34,13 +35,29 @@ GPUShaderModule::getCompilationInfo(jsi::Runtime &runtime) {
               for (size_t i = 0; i < compilationInfo->messageCount; ++i) {
                 const auto &wgpuMessage = compilationInfo->messages[i];
                 GPUCompilationMessageData message;
-                message.message =
-                    wgpuMessage.message.length ? wgpuMessage.message.data : "";
+                message.message = wgpuMessage.message.length
+                                      ? std::string(wgpuMessage.message.data,
+                                                    wgpuMessage.message.length)
+                                      : "";
                 message.type = wgpuMessage.type;
                 message.lineNum = wgpuMessage.lineNum;
                 message.linePos = wgpuMessage.linePos;
                 message.offset = wgpuMessage.offset;
                 message.length = wgpuMessage.length;
+                // Dawn counts UTF-8 bytes, and chains the same positions in
+                // UTF-16 code units, which JS strings are made of.
+                for (const auto *chained = wgpuMessage.nextInChain;
+                     chained != nullptr; chained = chained->nextInChain) {
+                  if (chained->sType ==
+                      wgpu::SType::DawnCompilationMessageUtf16) {
+                    const auto *utf16 = reinterpret_cast<
+                        const wgpu::DawnCompilationMessageUtf16 *>(chained);
+                    message.linePos = utf16->linePos;
+                    message.offset = utf16->offset;
+                    message.length = utf16->length;
+                    break;
+                  }
+                }
                 result->_messages.push_back(std::move(message));
               }
 

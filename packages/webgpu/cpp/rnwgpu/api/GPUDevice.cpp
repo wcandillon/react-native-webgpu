@@ -283,7 +283,20 @@ GPUDevice::createBuffer(std::shared_ptr<GPUBufferDescriptor> descriptor) {
     throw std::runtime_error(
         "GPUDevice::createBuffer(): Error with GPUBufferDescriptor");
   }
+  if (desc.mappedAtCreation && desc.size % 4 != 0) {
+    throw NamedError("RangeError",
+                     "GPUDevice.createBuffer(): the size of a buffer that is "
+                     "mapped at creation must be a multiple of 4");
+  }
   auto result = _instance.CreateBuffer(&desc);
+  // Dawn has no buffer to give when it cannot allocate the mapping.
+  if (result == nullptr) {
+    throw NamedError("RangeError",
+                     "GPUDevice.createBuffer(): could not allocate a buffer "
+                     "of " +
+                         std::to_string(desc.size) +
+                         " bytes that is mapped at creation");
+  }
   return std::make_shared<GPUBuffer>(result, _async, _ticker,
                                      descriptor->label.value_or(""),
                                      static_cast<bool>(desc.mappedAtCreation));
@@ -361,7 +374,8 @@ std::shared_ptr<GPUShaderModule> GPUDevice::createShaderModule(
   if (descriptor->code.find('\0') != std::string::npos) {
     auto mod = _instance.CreateErrorShaderModule(
         &sm_desc, "The WGSL shader contains an illegal character '\\0'");
-    return std::make_shared<GPUShaderModule>(mod, _async, sm_desc.label.data);
+    return std::make_shared<GPUShaderModule>(mod, _async,
+                                             descriptor->label.value_or(""));
   }
   auto module = _instance.CreateShaderModule(&sm_desc);
   return std::make_shared<GPUShaderModule>(module, _async,
@@ -676,7 +690,10 @@ async::AsyncTaskHandle GPUDevice::popErrorScope(jsi::Runtime &runtime) {
                           wgpu::ErrorType type, wgpu::StringView message) {
           if (status == wgpu::PopErrorScopeStatus::Error ||
               status == wgpu::PopErrorScopeStatus::CallbackCancelled) {
-            reject("PopErrorScope failed");
+            reject(NamedError("OperationError",
+                              message.length
+                                  ? std::string(message.data, message.length)
+                                  : "GPUDevice.popErrorScope() failed"));
             return;
           }
 
@@ -832,7 +849,7 @@ void GPUDevice::warnForeignListener(jsi::Runtime &runtime,
 }
 
 void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
-                                 jsi::Function callback) {
+                                 jsi::Object callback, bool once) {
   // The context belongs to the runtime that requested the device, even
   // while another runtime is unboxing the same device on a different thread.
   if (&runtime != &_async->runtime()) {
@@ -848,12 +865,12 @@ void GPUDevice::addEventListener(jsi::Runtime &runtime, std::string type,
     }
   }
   listeners.push_back(std::make_shared<EventListener>(EventListener{
-      std::make_shared<jsi::Function>(std::move(callback)), false}));
+      std::make_shared<jsi::Object>(std::move(callback)), false, once}));
 }
 
 void GPUDevice::removeEventListener(jsi::Runtime &runtime,
                                     const std::string &type,
-                                    const jsi::Function &callback) {
+                                    const jsi::Object &callback) {
   // Every listener is a function of the creation runtime (see
   // addEventListener): another runtime has none to remove.
   if (&runtime != &_async->runtime()) {
@@ -897,11 +914,11 @@ jsi::Value GPUDevice::getOnUncapturedError(jsi::Runtime &runtime) {
 void GPUDevice::setOnUncapturedError(jsi::Runtime &runtime,
                                      const jsi::Value &value) {
   // Anything but a function removes the handler.
-  std::shared_ptr<jsi::Function> callback;
+  std::shared_ptr<jsi::Object> callback;
   if (value.isObject()) {
     auto object = value.getObject(runtime);
     if (object.isFunction(runtime)) {
-      callback = std::make_shared<jsi::Function>(object.getFunction(runtime));
+      callback = std::make_shared<jsi::Object>(std::move(object));
     }
   }
   if (&runtime != &_async->runtime()) {
@@ -983,14 +1000,21 @@ void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
   }
   // What to call for a listener, null when it no longer listens: one removed by
   // a listener called before it is not called, as on an EventTarget, and the
-  // event handler may have been set to another function.
+  // event handler may have been set to another function. One added with `once`
+  // stops listening here, before it is called.
   const auto callbackOf = [this](const std::shared_ptr<EventListener> &listener)
-      -> std::shared_ptr<jsi::Function> {
+      -> std::shared_ptr<jsi::Object> {
     std::lock_guard<std::mutex> lock(_listenersMutex);
-    const auto &current = _eventListeners["uncapturederror"];
-    return std::find(current.begin(), current.end(), listener) != current.end()
-               ? listener->callback
-               : nullptr;
+    auto &current = _eventListeners["uncapturederror"];
+    auto it = std::find(current.begin(), current.end(), listener);
+    if (it == current.end()) {
+      return nullptr;
+    }
+    // `listeners` still holds it: nothing is released under the lock.
+    if (listener->once) {
+      current.erase(it);
+    }
+    return listener->callback;
   };
 
   // Create the appropriate error object based on type
@@ -1015,7 +1039,8 @@ void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
       JSIConverter<std::shared_ptr<GPUUncapturedErrorEvent>>::toJSI(runtime,
                                                                     event);
 
-  // Call all registered listeners, with the device as `this`
+  // Call all registered listeners, with the device as `this` (or the object
+  // itself for one with a handleEvent method)
   auto thisValue =
       JSIConverter<std::shared_ptr<GPUDevice>>::toJSI(
           runtime, std::static_pointer_cast<GPUDevice>(shared_from_this()))
@@ -1026,7 +1051,14 @@ void GPUDevice::deliverUncapturedError(jsi::Runtime &runtime,
       continue;
     }
     try {
-      callback->callWithThis(runtime, thisValue, eventValue);
+      if (callback->isFunction(runtime)) {
+        callback->getFunction(runtime).callWithThis(runtime, thisValue,
+                                                    eventValue);
+      } else {
+        // An EventListener object, whose method is looked up at each event.
+        callback->getPropertyAsFunction(runtime, "handleEvent")
+            .callWithThis(runtime, *callback, eventValue);
+      }
     } catch (const std::exception &e) {
       // Log but don't throw - we don't want one listener to break others
       fprintf(stderr, "Error in uncapturederror listener: %s\n", e.what());

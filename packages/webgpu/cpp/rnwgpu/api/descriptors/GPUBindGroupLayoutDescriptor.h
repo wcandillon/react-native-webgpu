@@ -32,8 +32,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupLayoutDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUBindGroupLayoutDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "entries")) {
-        auto prop = value.getProperty(runtime, "entries");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUBindGroupLayoutDescriptor", "entries");
         result->entries = JSIConverter<std::vector<
             std::shared_ptr<GPUBindGroupLayoutEntry>>>::fromJSI(runtime, prop,
                                                                 false);
@@ -43,6 +44,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupLayoutDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUBindGroupLayoutDescriptor");
     }
 
     return result;

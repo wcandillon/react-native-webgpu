@@ -205,7 +205,7 @@ RuntimeContext::postTask(const TaskCallback &callback,
       resolve(std::move(factory));
       polling->finish();
     };
-    reject = [polling, reject = std::move(reject)](std::string reason) {
+    reject = [polling, reject = std::move(reject)](NamedError reason) {
       reject(std::move(reason));
       polling->finish();
     };
@@ -215,6 +215,8 @@ RuntimeContext::postTask(const TaskCallback &callback,
     if (future.has_value() && !complete(*future) && polling != nullptr) {
       polling->start(ticker);
     }
+  } catch (const NamedError &error) {
+    reject(error);
   } catch (const std::exception &exception) {
     reject(exception.what());
   } catch (...) {
