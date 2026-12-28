@@ -212,6 +212,12 @@ public:
                         jsi::Function callback);
   void removeEventListener(jsi::Runtime &runtime, const std::string &type,
                            const jsi::Function &callback);
+  // The onuncapturederror event handler. As in a browser, it is called among
+  // the listeners, in the place it took when it was last set from null, with
+  // the same limits as addEventListener on other runtimes: setting it there
+  // warns and does nothing, and reading it gives null.
+  jsi::Value getOnUncapturedError(jsi::Runtime &runtime);
+  void setOnUncapturedError(jsi::Runtime &runtime, const jsi::Value &value);
 
   // What the device holds in memory, in bytes, for getGpuMemory() (see
   // src/getGpuMemory.ts). The textures and the buffers are Dawn's estimate,
@@ -342,6 +348,39 @@ public:
         });
     prototype.setProperty(runtime, "removeEventListener",
                           removeEventListenerFunc);
+
+    // onuncapturederror - installed manually since it is a jsi::Function
+    {
+      auto getter = jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forUtf8(runtime, "get_onuncapturederror"),
+          0,
+          [](jsi::Runtime &rt, const jsi::Value &thisVal,
+             const jsi::Value * /*args*/, size_t /*count*/) -> jsi::Value {
+            return GPUDevice::fromValue(rt, thisVal)->getOnUncapturedError(rt);
+          });
+      auto setter = jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forUtf8(runtime, "set_onuncapturederror"),
+          1,
+          [](jsi::Runtime &rt, const jsi::Value &thisVal,
+             const jsi::Value *args, size_t count) -> jsi::Value {
+            if (count > 0) {
+              GPUDevice::fromValue(rt, thisVal)
+                  ->setOnUncapturedError(rt, args[0]);
+            }
+            return jsi::Value::undefined();
+          });
+      jsi::Object descriptor(runtime);
+      descriptor.setProperty(runtime, "get", getter);
+      descriptor.setProperty(runtime, "set", setter);
+      descriptor.setProperty(runtime, "enumerable", true);
+      descriptor.setProperty(runtime, "configurable", true);
+      runtime.global()
+          .getPropertyAsObject(runtime, "Object")
+          .getPropertyAsFunction(runtime, "defineProperty")
+          .call(runtime, prototype,
+                jsi::String::createFromAscii(runtime, "onuncapturederror"),
+                descriptor);
+    }
   }
 
   inline const wgpu::Device get() { return _instance; }
@@ -398,6 +437,10 @@ public:
 
 private:
   friend class GPUAdapter;
+
+  // Warns, once per device, that `member` was used on a runtime that device
+  // events are not delivered to.
+  void warnForeignListener(jsi::Runtime &runtime, const std::string &member);
 
   // Runs the uncapturederror listeners on the creation runtime's JS thread.
   // Invoked from notifyUncapturedError through the runtime's context.
@@ -458,11 +501,16 @@ private:
   // The listeners of each event type, in the order they were added, all
   // functions of the creation runtime (see addEventListener). The mutex
   // guards the map, which a listener may change while it is being called.
+  struct EventListener {
+    std::shared_ptr<jsi::Function> callback;
+    // Whether it is the event handler (onuncapturederror), which
+    // addEventListener and removeEventListener do not see.
+    bool isHandler = false;
+  };
   std::mutex _listenersMutex;
-  // Whether addEventListener already warned about a call from another
-  // runtime.
+  // Whether warnForeignListener already warned.
   std::atomic<bool> _warnedForeignListener{false};
-  std::unordered_map<std::string, std::vector<std::shared_ptr<jsi::Function>>>
+  std::unordered_map<std::string, std::vector<std::shared_ptr<EventListener>>>
       _eventListeners;
 };
 

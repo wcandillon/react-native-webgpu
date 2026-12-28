@@ -432,4 +432,62 @@ describe("Device", () => {
     );
     expect(result).toEqual({ once: 1, next: 0, last: 2 });
   });
+
+  it("calls onuncapturederror", async () => {
+    const result = await client.eval(({ gpu }) =>
+      gpu
+        .requestAdapter()
+        .then((adapter) => adapter!.requestDevice())
+        .then((device) => {
+          const calls: string[] = [];
+          const initial = device.onuncapturederror;
+          const listener = () => calls.push("listener");
+          device.onuncapturederror = () => calls.push("replaced");
+          device.addEventListener("uncapturederror", listener);
+          // Keeps the place of the first one, ahead of the listener.
+          const handler = function (
+            this: GPUDevice,
+            event: GPUUncapturedErrorEvent,
+          ) {
+            calls.push(
+              `handler ${this === device} ${event.error.message.length > 0}`,
+            );
+          };
+          device.onuncapturederror = handler;
+          const same = device.onuncapturederror === handler;
+          // Not one of the listeners.
+          device.removeEventListener(
+            "uncapturederror",
+            handler as (event: GPUUncapturedErrorEvent) => void,
+          );
+          const nextError = () =>
+            new Promise<void>((resolve) => {
+              const done = () => {
+                clearTimeout(timeout);
+                device.removeEventListener("uncapturederror", done);
+                resolve();
+              };
+              const timeout = setTimeout(done, 2000);
+              device.addEventListener("uncapturederror", done);
+              device.createSampler({ maxAnisotropy: 0 });
+            });
+          return nextError()
+            .then(() => {
+              device.onuncapturederror = null;
+              return nextError();
+            })
+            .then(() => {
+              const cleared = device.onuncapturederror;
+              device.destroy();
+              return { initial, same, cleared, calls };
+            });
+        }),
+    );
+    expect(result).toEqual({
+      initial: null,
+      same: true,
+      cleared: null,
+      calls: ["handler true true", "listener", "listener"],
+    });
+  });
 });

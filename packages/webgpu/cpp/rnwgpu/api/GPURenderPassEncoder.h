@@ -13,6 +13,7 @@
 #include "webgpu/webgpu_cpp.h"
 
 #include "ArrayBuffer.h"
+#include "DynamicOffsets.h"
 #include "GPUBindGroup.h"
 #include "GPUBuffer.h"
 #include "GPUColor.h"
@@ -47,9 +48,11 @@ public:
   void popDebugGroup();
   void insertDebugMarker(std::string markerLabel);
   void setBindGroup(
-      uint32_t index,
+      jsi::Runtime &runtime, uint32_t index,
       std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
-      std::optional<std::vector<uint32_t>> dynamicOffsets);
+      std::optional<DynamicOffsets> dynamicOffsets,
+      std::optional<uint64_t> dynamicOffsetsDataStart,
+      std::optional<uint64_t> dynamicOffsetsDataLength);
   void setImmediates(uint32_t rangeOffset, std::shared_ptr<ArrayBuffer> data,
                      std::optional<uint64_t> dataOffset,
                      std::optional<uint64_t> dataSize);
@@ -104,8 +107,8 @@ public:
                   &GPURenderPassEncoder::popDebugGroup);
     installMethod(runtime, prototype, "insertDebugMarker",
                   &GPURenderPassEncoder::insertDebugMarker);
-    installMethod(runtime, prototype, "setBindGroup",
-                  &GPURenderPassEncoder::setBindGroup);
+    installMethodWithRuntime(runtime, prototype, "setBindGroup",
+                             &GPURenderPassEncoder::setBindGroup);
     installMethod(runtime, prototype, "setImmediates",
                   &GPURenderPassEncoder::setImmediates);
     installMethod(runtime, prototype, "setPipeline",

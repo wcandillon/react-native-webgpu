@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "Unions.h"
 
@@ -57,6 +58,8 @@ public:
                              &GPUCanvasContext::configure);
     installMethod(runtime, prototype, "unconfigure",
                   &GPUCanvasContext::unconfigure);
+    installMethod(runtime, prototype, "getConfiguration",
+                  &GPUCanvasContext::getConfiguration);
     installMethod(runtime, prototype, "getCurrentTexture",
                   &GPUCanvasContext::getCurrentTexture);
     installMethod(runtime, prototype, "present", &GPUCanvasContext::present);
@@ -67,6 +70,9 @@ public:
   void configure(jsi::Runtime &runtime,
                  std::shared_ptr<GPUCanvasConfiguration> configuration);
   void unconfigure();
+  // What configure() was given, defaults included, or null.
+  std::variant<std::nullptr_t, std::shared_ptr<GPUCanvasConfiguration>>
+  getConfiguration();
   std::shared_ptr<GPUTexture> getCurrentTexture();
   // Present is explicit on every runtime (main JS, Reanimated UI, and dedicated
   // worklet runtimes). It runs synchronously on the calling thread, preserving
@@ -79,6 +85,10 @@ private:
   std::shared_ptr<Canvas> _canvas;
   std::shared_ptr<SurfaceInfo> _surfaceInfo;
   std::shared_ptr<GPU> _gpu;
+  // Guarded by _configurationMutex: contexts can be driven from worklet
+  // runtimes.
+  std::mutex _configurationMutex;
+  std::shared_ptr<GPUCanvasConfiguration> _configuration;
   // The current frame's texture, valid while
   // _surfaceInfo->isCurrentFrame(_currentTextureEpoch). Guarded by
   // _currentTextureMutex: contexts can be driven from worklet runtimes.

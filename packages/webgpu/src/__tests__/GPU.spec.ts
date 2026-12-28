@@ -196,6 +196,51 @@ describe("Adapter", () => {
     });
     expect(result).toBe(true);
   });
+  it("rejects a name in requiredLimits that is not a limit", async () => {
+    const result = await client.eval(({ gpu }) => {
+      const request = (requiredLimits: Record<string, number | undefined>) =>
+        gpu
+          .requestAdapter()
+          .then((adapter) => adapter!.requestDevice({ requiredLimits }))
+          .then(
+            (device) => {
+              device.destroy();
+              return "device";
+            },
+            (error) => String(error.message),
+          );
+      return Promise.all([
+        request({ maxBufferSise: 1024 }),
+        // Only a value that is not undefined counts.
+        request({ maxBufferSise: undefined, maxBindGroups: undefined }),
+      ]);
+    });
+    expect(result[0]).toContain("maxBufferSise");
+    expect(result[1]).toBe("device");
+  });
+  it("accepts all the limits of the adapter in requiredLimits", async () => {
+    const result = await client.eval(({ gpu }) =>
+      gpu.requestAdapter().then((adapter) => {
+        const requiredLimits: Record<string, number> = {};
+        for (const name in adapter!.limits) {
+          const value = adapter!.limits[name as keyof GPUSupportedLimits];
+          if (typeof value === "number") {
+            requiredLimits[name] = value;
+          }
+        }
+        return adapter!.requestDevice({ requiredLimits }).then((device) => {
+          const { maxBufferSize } = device.limits;
+          device.destroy();
+          return {
+            count: Object.keys(requiredLimits).length,
+            same: maxBufferSize === requiredLimits.maxBufferSize,
+          };
+        });
+      }),
+    );
+    expect(result.count).toBeGreaterThan(30);
+    expect(result.same).toBe(true);
+  });
   it("request device with timestamp queries", async () => {
     const result = await client.eval(({ gpu }) => {
       return gpu.requestAdapter().then((adapter) => {

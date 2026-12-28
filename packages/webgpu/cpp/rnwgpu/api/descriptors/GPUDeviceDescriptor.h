@@ -21,8 +21,8 @@ namespace rnwgpu {
 struct GPUDeviceDescriptor {
   std::optional<std::vector<wgpu::FeatureName>>
       requiredFeatures; // Iterable<GPUFeatureName>
-  std::optional<std::map<std::string, double>>
-      requiredLimits; // Record< string, GPUSize64 >
+  std::optional<std::map<std::string, std::optional<double>>>
+      requiredLimits; // Record< string, GPUSize64 | undefined >
   std::optional<std::shared_ptr<GPUQueueDescriptor>>
       defaultQueue;                 // GPUQueueDescriptor
   std::optional<std::string> label; // string
@@ -93,9 +93,10 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUDeviceDescriptor>> {
       }
       if (value.hasProperty(runtime, "requiredLimits")) {
         auto prop = value.getProperty(runtime, "requiredLimits");
-        result->requiredLimits =
-            JSIConverter<std::optional<std::map<std::string, double>>>::fromJSI(
-                runtime, prop, false);
+        result->requiredLimits = JSIConverter<std::optional<
+            std::map<std::string, std::optional<double>>>>::fromJSI(runtime,
+                                                                    prop,
+                                                                    false);
       }
       if (value.hasProperty(runtime, "defaultQueue")) {
         auto prop = value.getProperty(runtime, "defaultQueue");

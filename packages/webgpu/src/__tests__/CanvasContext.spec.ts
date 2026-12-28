@@ -220,4 +220,71 @@ describe("Native canvas context", () => {
       });
     },
   );
+
+  it("returns its configuration", async () => {
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const result = await client.eval(({ device, gpu }) => {
+      const ctx = RNWebGPU.MakeWebGPUCanvasContext(-4, 16, 16);
+      const read = () => {
+        const configuration = ctx.getConfiguration();
+        if (!configuration) {
+          return null;
+        }
+        return Object.assign({}, configuration, {
+          device: configuration.device === device,
+        });
+      };
+      try {
+        const before = read();
+        ctx.configure({ device, format: gpu.getPreferredCanvasFormat() });
+        const defaults = read();
+        ctx.configure({
+          device,
+          format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+          viewFormats: ["rgba16float"],
+          colorSpace: "display-p3",
+          toneMapping: { mode: "extended" },
+          alphaMode: "premultiplied",
+        });
+        const custom = read();
+        ctx.unconfigure();
+        return {
+          before,
+          defaults,
+          custom,
+          after: read(),
+          format: gpu.getPreferredCanvasFormat(),
+        };
+      } finally {
+        ctx.unconfigure();
+        RNWebGPU.destroyContext(-4);
+      }
+    });
+    expect(result.before).toBeNull();
+    expect(result.after).toBeNull();
+    // Android ignores toneMapping, and says so by leaving it out.
+    const toneMapping = (mode: GPUCanvasToneMappingMode) =>
+      client.OS === "ios" ? { toneMapping: { mode } } : {};
+    expect(result.defaults).toEqual({
+      device: true,
+      format: result.format,
+      usage: 0x10,
+      viewFormats: [],
+      colorSpace: "srgb",
+      alphaMode: "opaque",
+      ...toneMapping("standard"),
+    });
+    expect(result.custom).toEqual({
+      device: true,
+      format: "rgba16float",
+      usage: 0x11,
+      viewFormats: ["rgba16float"],
+      colorSpace: "display-p3",
+      alphaMode: "premultiplied",
+      ...toneMapping("extended"),
+    });
+  });
 });

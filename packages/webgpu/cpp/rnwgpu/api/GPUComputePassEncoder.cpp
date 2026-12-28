@@ -14,27 +14,13 @@ void GPUComputePassEncoder::setPipeline(
 void GPUComputePassEncoder::end() { _instance.End(); }
 
 void GPUComputePassEncoder::setBindGroup(
-    uint32_t index,
+    jsi::Runtime &runtime, uint32_t index,
     std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
-    std::optional<std::vector<uint32_t>> dynamicOffsets) {
-  auto dynOffsets = dynamicOffsets.value_or(std::vector<uint32_t>());
-  if (dynOffsets.size() == 0) {
-    if (std::holds_alternative<std::nullptr_t>(bindGroup)) {
-      _instance.SetBindGroup(index, nullptr, 0, nullptr);
-    } else {
-      auto group = std::get<std::shared_ptr<GPUBindGroup>>(bindGroup);
-      _instance.SetBindGroup(index, group->get(), 0, nullptr);
-    }
-  } else {
-    if (std::holds_alternative<std::nullptr_t>(bindGroup)) {
-      _instance.SetBindGroup(index, nullptr, dynOffsets.size(),
-                             dynamicOffsets->data());
-    } else {
-      auto group = std::get<std::shared_ptr<GPUBindGroup>>(bindGroup);
-      _instance.SetBindGroup(index, group->get(), dynOffsets.size(),
-                             dynamicOffsets->data());
-    }
-  }
+    std::optional<DynamicOffsets> dynamicOffsets,
+    std::optional<uint64_t> dynamicOffsetsDataStart,
+    std::optional<uint64_t> dynamicOffsetsDataLength) {
+  rnwgpu::setBindGroup(runtime, _instance, index, bindGroup, dynamicOffsets,
+                       dynamicOffsetsDataStart, dynamicOffsetsDataLength);
 }
 
 void GPUComputePassEncoder::dispatchWorkgroups(

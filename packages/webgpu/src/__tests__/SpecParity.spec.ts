@@ -13,11 +13,7 @@ import ts from "typescript";
 // member, or list it below with the reason it is not supported.
 
 // Members of the interfaces, by "Interface.member".
-const UNSUPPORTED_MEMBERS: Record<string, string> = {
-  "GPUCanvasContext.getConfiguration": "not implemented yet",
-  "GPUDevice.onuncapturederror":
-    "not implemented yet, addEventListener() is the way to get the event",
-};
+const UNSUPPORTED_MEMBERS: Record<string, string> = {};
 
 // Members of the dictionaries, by "Dictionary.member".
 const UNSUPPORTED_KEYS: Record<string, string> = {
