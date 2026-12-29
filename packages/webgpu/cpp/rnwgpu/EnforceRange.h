@@ -46,9 +46,8 @@ template <typename T> constexpr const char *webIDLIntegerName() {
 //
 // WebGPU marks nearly every integer it takes [EnforceRange] (GPUSize32,
 // GPUIndex32, GPUSize64, GPUIntegerCoordinate, GPUSignedOffset32,
-// GPUStencilValue, GPUSampleMask, GPUDepthBias). The flag constants
-// (GPUBufferUsageFlags and friends) are plain `unsigned long` and are not
-// converted here.
+// GPUStencilValue, GPUSampleMask, GPUDepthBias, and the flags such as
+// GPUBufferUsageFlags).
 template <typename T> T enforceRange(double value) {
   static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>,
                 "enforceRange converts to integer types only");
@@ -66,6 +65,19 @@ template <typename T> T enforceRange(double value) {
                          detail::webIDLIntegerName<T>() + "' value range.");
   }
   return static_cast<T>(integer);
+}
+
+// WebIDL [Clamp] conversion: the closest integer of the type, ties going to the
+// even one, and 0 for NaN. Only GPUSamplerDescriptor.maxAnisotropy asks for it.
+template <typename T> T clampToRange(double value) {
+  static_assert(std::is_integral_v<T> && sizeof(T) <= 4,
+                "clampToRange converts to integer types a double holds");
+  if (std::isnan(value)) {
+    return 0;
+  }
+  return static_cast<T>(std::nearbyint(
+      std::clamp(value, static_cast<double>(std::numeric_limits<T>::min()),
+                 static_cast<double>(std::numeric_limits<T>::max()))));
 }
 
 } // namespace rnwgpu

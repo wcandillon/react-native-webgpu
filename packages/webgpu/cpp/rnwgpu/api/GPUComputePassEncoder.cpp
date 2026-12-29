@@ -18,7 +18,7 @@ void GPUComputePassEncoder::setBindGroup(
     std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
     std::optional<DynamicOffsets> dynamicOffsets,
     std::optional<uint64_t> dynamicOffsetsDataStart,
-    std::optional<uint64_t> dynamicOffsetsDataLength) {
+    std::optional<uint32_t> dynamicOffsetsDataLength) {
   rnwgpu::setBindGroup(runtime, _instance, index, bindGroup, dynamicOffsets,
                        dynamicOffsetsDataStart, dynamicOffsetsDataLength);
 }

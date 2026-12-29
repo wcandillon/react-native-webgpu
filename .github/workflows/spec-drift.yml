@@ -1,0 +1,60 @@
+name: Spec drift
+
+# Compares the bindings with the current WebGPU spec, which moves on between two
+# upgrades of Dawn. CI does the same with the spec of the Dawn in use (see
+# SpecParity.spec.ts), so what fails here is new in the spec: implement it, or
+# list it in POSTPONED there until the next Dawn. It does not run on pull
+# requests, as nobody's change is to blame.
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec-drift:
+    # Not on the schedule of every fork.
+    if: github.event_name != 'schedule' || github.repository == 'wcandillon/react-native-webgpu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup
+        uses: ./.github/actions/setup
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compare the bindings with the current spec
+        working-directory: packages/webgpu
+        env:
+          WEBGPU_IDL: ${{ runner.temp }}/webgpu.idl
+          # Any of the clients that do not wait for an app.
+          REFERENCE: true
+          NODE_OPTIONS: --experimental-require-module
+          # The summary shows no colors.
+          FORCE_COLOR: 0
+        run: |
+          yarn update-idl --latest "$WEBGPU_IDL"
+          status=0
+          yarn jest -i --ci SpecParity -t WebIDL > report.txt 2>&1 || status=$?
+          cat report.txt
+          {
+            if [ $status -eq 0 ]; then
+              echo "The bindings have everything the current spec has."
+            else
+              echo "The bindings differ from the current spec:"
+              echo '```'
+              cat report.txt
+              echo '```'
+            fi
+            echo
+            echo "Changes since the spec of the Dawn in use:"
+            echo '```diff'
+            diff -u src/__tests__/assets/webgpu.idl "$WEBGPU_IDL" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status

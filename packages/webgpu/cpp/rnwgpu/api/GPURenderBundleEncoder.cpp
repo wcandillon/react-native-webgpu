@@ -54,7 +54,7 @@ void GPURenderBundleEncoder::setBindGroup(
     std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
     std::optional<DynamicOffsets> dynamicOffsets,
     std::optional<uint64_t> dynamicOffsetsDataStart,
-    std::optional<uint64_t> dynamicOffsetsDataLength) {
+    std::optional<uint32_t> dynamicOffsetsDataLength) {
   rnwgpu::setBindGroup(runtime, _instance, index, bindGroup, dynamicOffsets,
                        dynamicOffsetsDataStart, dynamicOffsetsDataLength);
 }
@@ -67,16 +67,14 @@ void GPURenderBundleEncoder::setIndexBuffer(std::shared_ptr<GPUBuffer> buffer,
 
   wgpu::Buffer b{};
   wgpu::IndexFormat f{};
-  uint64_t o = 0;
   uint64_t s = wgpu::kWholeSize;
   if (!conv(b, buffer) ||      //
       !conv(f, indexFormat) || //
-      !conv(o, offset) ||      //
       !conv(s, size)) {
     return;
   }
 
-  _instance.SetIndexBuffer(b, f, o, s);
+  _instance.SetIndexBuffer(b, f, offset.value_or(0), s);
 }
 
 void GPURenderBundleEncoder::drawIndexed(

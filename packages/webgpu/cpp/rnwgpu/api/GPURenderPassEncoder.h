@@ -52,7 +52,7 @@ public:
       std::variant<std::nullptr_t, std::shared_ptr<GPUBindGroup>> bindGroup,
       std::optional<DynamicOffsets> dynamicOffsets,
       std::optional<uint64_t> dynamicOffsetsDataStart,
-      std::optional<uint64_t> dynamicOffsetsDataLength);
+      std::optional<uint32_t> dynamicOffsetsDataLength);
   void setImmediates(uint32_t rangeOffset, std::shared_ptr<ArrayBuffer> data,
                      std::optional<uint64_t> dataOffset,
                      std::optional<uint64_t> dataSize);
