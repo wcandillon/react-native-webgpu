@@ -44,8 +44,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUVertexState>> {
             std::nullptr_t, std::shared_ptr<GPUVertexBufferLayout>>>>>::
             fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "module")) {
-        auto prop = value.getProperty(runtime, "module");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUVertexState", "module");
         result->module =
             JSIConverter<std::shared_ptr<GPUShaderModule>>::fromJSI(
                 runtime, prop, false);
@@ -61,6 +62,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUVertexState>> {
             JSIConverter<std::optional<std::map<std::string, double>>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUVertexState");
     }
 
     return result;

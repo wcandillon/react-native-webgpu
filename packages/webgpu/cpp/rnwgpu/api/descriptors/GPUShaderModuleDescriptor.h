@@ -33,8 +33,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUShaderModuleDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUShaderModuleDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "code")) {
-        auto prop = value.getProperty(runtime, "code");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPUShaderModuleDescriptor", "code");
         result->code = JSIConverter<std::string>::fromJSI(runtime, prop, false);
       }
       if (value.hasProperty(runtime, "compilationHints")) {
@@ -49,6 +50,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUShaderModuleDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUShaderModuleDescriptor");
     }
 
     return result;

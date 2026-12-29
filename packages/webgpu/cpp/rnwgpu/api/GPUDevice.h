@@ -207,11 +207,13 @@ public:
   // created on, so on any other runtime addEventListener keeps nothing
   // and warns (once per device), and removeEventListener does nothing. As on an
   // EventTarget, a callback that already listens for `type` is not added twice,
-  // and removing one that does not listen does nothing.
+  // and removing one that does not listen does nothing. A callback is a
+  // function or an object with a handleEvent method, and one added with `once`
+  // is removed when it is called.
   void addEventListener(jsi::Runtime &runtime, std::string type,
-                        jsi::Function callback);
+                        jsi::Object callback, bool once);
   void removeEventListener(jsi::Runtime &runtime, const std::string &type,
-                           const jsi::Function &callback);
+                           const jsi::Object &callback);
   // The onuncapturederror event handler. As in a browser, it is called among
   // the listeners, in the place it took when it was last set from null, with
   // the same limits as addEventListener on other runtimes: setting it there
@@ -322,13 +324,19 @@ public:
         runtime, jsi::PropNameID::forUtf8(runtime, "addEventListener"), 2,
         [](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
            size_t count) -> jsi::Value {
-          if (count < 2 || !args[0].isString() || !args[1].isObject() ||
-              !args[1].getObject(rt).isFunction(rt)) {
+          if (count < 2 || !args[0].isString() || !args[1].isObject()) {
             return jsi::Value::undefined();
+          }
+          // The third argument is `capture` when it is a boolean, which means
+          // nothing on a target without ancestors.
+          bool once = false;
+          if (count > 2 && args[2].isObject()) {
+            auto value = args[2].getObject(rt).getProperty(rt, "once");
+            once = value.isBool() && value.getBool();
           }
           auto native = GPUDevice::fromValue(rt, thisVal);
           native->addEventListener(rt, args[0].getString(rt).utf8(rt),
-                                   args[1].getObject(rt).getFunction(rt));
+                                   args[1].getObject(rt), once);
           return jsi::Value::undefined();
         });
     prototype.setProperty(runtime, "addEventListener", addEventListenerFunc);
@@ -337,13 +345,12 @@ public:
         runtime, jsi::PropNameID::forUtf8(runtime, "removeEventListener"), 2,
         [](jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
            size_t count) -> jsi::Value {
-          if (count < 2 || !args[0].isString() || !args[1].isObject() ||
-              !args[1].getObject(rt).isFunction(rt)) {
+          if (count < 2 || !args[0].isString() || !args[1].isObject()) {
             return jsi::Value::undefined();
           }
           auto native = GPUDevice::fromValue(rt, thisVal);
           native->removeEventListener(rt, args[0].getString(rt).utf8(rt),
-                                      args[1].getObject(rt).getFunction(rt));
+                                      args[1].getObject(rt));
           return jsi::Value::undefined();
         });
     prototype.setProperty(runtime, "removeEventListener",
@@ -499,13 +506,15 @@ private:
   std::vector<PendingLostPromise> _lostPromises;
 
   // The listeners of each event type, in the order they were added, all
-  // functions of the creation runtime (see addEventListener). The mutex
+  // callbacks of the creation runtime (see addEventListener). The mutex
   // guards the map, which a listener may change while it is being called.
   struct EventListener {
-    std::shared_ptr<jsi::Function> callback;
+    std::shared_ptr<jsi::Object> callback;
     // Whether it is the event handler (onuncapturederror), which
     // addEventListener and removeEventListener do not see.
     bool isHandler = false;
+    // Whether it is removed when it is called.
+    bool once = false;
   };
   std::mutex _listenersMutex;
   // Whether warnForeignListener already warned.

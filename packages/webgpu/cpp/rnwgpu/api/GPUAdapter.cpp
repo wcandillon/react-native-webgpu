@@ -107,13 +107,28 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
   Convertor conv;
   // A descriptor that does not convert rejects the promise (an unknown limit in
   // requiredLimits, say), below, where there is one.
-  std::string invalidDescriptor;
+  std::optional<NamedError> invalidDescriptor;
   try {
     if (!conv(aDescriptor, descriptor)) {
-      invalidDescriptor = "Failed to convert GPUDeviceDescriptor";
+      invalidDescriptor =
+          NamedError("TypeError", "Failed to convert GPUDeviceDescriptor");
     }
+  } catch (const NamedError &error) {
+    invalidDescriptor = error;
   } catch (const std::exception &error) {
-    invalidDescriptor = error.what();
+    invalidDescriptor = NamedError(error.what());
+  }
+  // Dawn rejects these too, but does not tell them from the other failures.
+  for (size_t i = 0; !invalidDescriptor && i < aDescriptor.requiredFeatureCount;
+       ++i) {
+    const auto feature = aDescriptor.requiredFeatures[i];
+    if (!_instance.HasFeature(feature)) {
+      std::string name;
+      convertEnumToJSUnion(feature, &name);
+      invalidDescriptor = NamedError(
+          "TypeError", "requestDevice: the adapter does not support the \"" +
+                           name + "\" feature");
+    }
   }
   auto deviceLostBinding = std::make_shared<std::weak_ptr<GPUDevice>>();
   // Set device lost callback using new template API
@@ -193,13 +208,13 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
   // runtime that requested it.
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
-  if (!invalidDescriptor.empty()) {
+  if (invalidDescriptor) {
     return context->postTask(
         [&invalidDescriptor](
             const async::AsyncTaskHandle::ResolveFunction & /*resolve*/,
             const async::AsyncTaskHandle::RejectFunction &reject)
             -> std::optional<wgpu::Future> {
-          reject(invalidDescriptor);
+          reject(*invalidDescriptor);
           return std::nullopt;
         });
   }
@@ -355,7 +370,7 @@ async::AsyncTaskHandle GPUAdapter::requestDevice(
                 std::string error =
                     message.length ? std::string(message.data, message.length)
                                    : "Failed to request device";
-                reject(std::move(error));
+                reject(NamedError("OperationError", error));
                 return;
               }
 

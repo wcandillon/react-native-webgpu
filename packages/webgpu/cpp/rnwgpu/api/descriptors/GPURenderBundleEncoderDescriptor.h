@@ -44,8 +44,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderBundleEncoderDescriptor>> {
         result->stencilReadOnly =
             JSIConverter<std::optional<bool>>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "colorFormats")) {
-        auto prop = value.getProperty(runtime, "colorFormats");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderBundleEncoderDescriptor", "colorFormats");
         result->colorFormats = JSIConverter<
             std::vector<std::variant<std::nullptr_t, wgpu::TextureFormat>>>::
             fromJSI(runtime, prop, false);
@@ -66,6 +67,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderBundleEncoderDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPURenderBundleEncoderDescriptor");
     }
 
     return result;

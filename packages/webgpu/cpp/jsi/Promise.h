@@ -6,6 +6,8 @@
 #include <string>
 #include <memory>
 
+#include "rnwgpu/NamedError.h"
+
 namespace rnwgpu {
 
 namespace jsi = facebook::jsi;
@@ -15,8 +17,8 @@ public:
   Promise(jsi::Runtime& runtime, jsi::Function&& resolver, jsi::Function&& rejecter);
 
   void resolve(jsi::Value&& result);
-  /** Rejects with a new Error carrying `error` as its message. */
-  void reject(std::string error);
+  /** Rejects with the JS error of `error`, a plain Error for a bare message. */
+  void reject(const NamedError& error);
   /** Rejects with the JS error `error` carries, as thrown. */
   void reject(const jsi::JSError& error);
 

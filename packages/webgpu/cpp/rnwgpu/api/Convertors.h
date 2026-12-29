@@ -1,9 +1,11 @@
 #pragma once
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -393,82 +395,96 @@ public:
         if (!limit.has_value()) {
           continue;
         }
-        const double value = *limit;
+        // GPUSize64, an [EnforceRange] integer. Most of Dawn's limits have 32
+        // bits: no adapter supports a larger one.
+        const uint64_t value = enforceRange<uint64_t>(*limit);
+        const auto set = [&key = key, value](auto &out) {
+          using Limit = std::decay_t<decltype(out)>;
+          // The largest value of the type is how Dawn spells "not asked for".
+          if (value >= std::numeric_limits<Limit>::max()) {
+            throw NamedError("OperationError",
+                             "requestDevice: requiredLimits." + key + " (" +
+                                 std::to_string(value) +
+                                 ") is more than any adapter supports.");
+          }
+          out = static_cast<Limit>(value);
+        };
         if (key == "maxTextureDimension1D") {
-          requiredLimits->maxTextureDimension1D = value;
+          set(requiredLimits->maxTextureDimension1D);
         } else if (key == "maxTextureDimension2D") {
-          requiredLimits->maxTextureDimension2D = value;
+          set(requiredLimits->maxTextureDimension2D);
         } else if (key == "maxTextureDimension3D") {
-          requiredLimits->maxTextureDimension3D = value;
+          set(requiredLimits->maxTextureDimension3D);
         } else if (key == "maxTextureArrayLayers") {
-          requiredLimits->maxTextureArrayLayers = value;
+          set(requiredLimits->maxTextureArrayLayers);
         } else if (key == "maxBindGroups") {
-          requiredLimits->maxBindGroups = value;
+          set(requiredLimits->maxBindGroups);
         } else if (key == "maxBindGroupsPlusVertexBuffers") {
-          requiredLimits->maxBindGroupsPlusVertexBuffers = value;
+          set(requiredLimits->maxBindGroupsPlusVertexBuffers);
         } else if (key == "maxBindingsPerBindGroup") {
-          requiredLimits->maxBindingsPerBindGroup = value;
+          set(requiredLimits->maxBindingsPerBindGroup);
         } else if (key == "maxDynamicUniformBuffersPerPipelineLayout") {
-          requiredLimits->maxDynamicUniformBuffersPerPipelineLayout = value;
+          set(requiredLimits->maxDynamicUniformBuffersPerPipelineLayout);
         } else if (key == "maxDynamicStorageBuffersPerPipelineLayout") {
-          requiredLimits->maxDynamicStorageBuffersPerPipelineLayout = value;
+          set(requiredLimits->maxDynamicStorageBuffersPerPipelineLayout);
         } else if (key == "maxSampledTexturesPerShaderStage") {
-          requiredLimits->maxSampledTexturesPerShaderStage = value;
+          set(requiredLimits->maxSampledTexturesPerShaderStage);
         } else if (key == "maxSamplersPerShaderStage") {
-          requiredLimits->maxSamplersPerShaderStage = value;
+          set(requiredLimits->maxSamplersPerShaderStage);
         } else if (key == "maxStorageBuffersPerShaderStage") {
-          requiredLimits->maxStorageBuffersPerShaderStage = value;
+          set(requiredLimits->maxStorageBuffersPerShaderStage);
         } else if (key == "maxStorageTexturesPerShaderStage") {
-          requiredLimits->maxStorageTexturesPerShaderStage = value;
+          set(requiredLimits->maxStorageTexturesPerShaderStage);
         } else if (key == "maxUniformBuffersPerShaderStage") {
-          requiredLimits->maxUniformBuffersPerShaderStage = value;
+          set(requiredLimits->maxUniformBuffersPerShaderStage);
         } else if (key == "maxUniformBufferBindingSize") {
-          requiredLimits->maxUniformBufferBindingSize = value;
+          set(requiredLimits->maxUniformBufferBindingSize);
         } else if (key == "maxStorageBufferBindingSize") {
-          requiredLimits->maxStorageBufferBindingSize = value;
+          set(requiredLimits->maxStorageBufferBindingSize);
         } else if (key == "minUniformBufferOffsetAlignment") {
-          requiredLimits->minUniformBufferOffsetAlignment = value;
+          set(requiredLimits->minUniformBufferOffsetAlignment);
         } else if (key == "minStorageBufferOffsetAlignment") {
-          requiredLimits->minStorageBufferOffsetAlignment = value;
+          set(requiredLimits->minStorageBufferOffsetAlignment);
         } else if (key == "maxVertexBuffers") {
-          requiredLimits->maxVertexBuffers = value;
+          set(requiredLimits->maxVertexBuffers);
         } else if (key == "maxBufferSize") {
-          requiredLimits->maxBufferSize = value;
+          set(requiredLimits->maxBufferSize);
         } else if (key == "maxVertexAttributes") {
-          requiredLimits->maxVertexAttributes = value;
+          set(requiredLimits->maxVertexAttributes);
         } else if (key == "maxVertexBufferArrayStride") {
-          requiredLimits->maxVertexBufferArrayStride = value;
+          set(requiredLimits->maxVertexBufferArrayStride);
         } else if (key == "maxInterStageShaderVariables") {
-          requiredLimits->maxInterStageShaderVariables = value;
+          set(requiredLimits->maxInterStageShaderVariables);
         } else if (key == "maxColorAttachments") {
-          requiredLimits->maxColorAttachments = value;
+          set(requiredLimits->maxColorAttachments);
         } else if (key == "maxColorAttachmentBytesPerSample") {
-          requiredLimits->maxColorAttachmentBytesPerSample = value;
+          set(requiredLimits->maxColorAttachmentBytesPerSample);
         } else if (key == "maxComputeWorkgroupStorageSize") {
-          requiredLimits->maxComputeWorkgroupStorageSize = value;
+          set(requiredLimits->maxComputeWorkgroupStorageSize);
         } else if (key == "maxComputeInvocationsPerWorkgroup") {
-          requiredLimits->maxComputeInvocationsPerWorkgroup = value;
+          set(requiredLimits->maxComputeInvocationsPerWorkgroup);
         } else if (key == "maxComputeWorkgroupSizeX") {
-          requiredLimits->maxComputeWorkgroupSizeX = value;
+          set(requiredLimits->maxComputeWorkgroupSizeX);
         } else if (key == "maxComputeWorkgroupSizeY") {
-          requiredLimits->maxComputeWorkgroupSizeY = value;
+          set(requiredLimits->maxComputeWorkgroupSizeY);
         } else if (key == "maxComputeWorkgroupSizeZ") {
-          requiredLimits->maxComputeWorkgroupSizeZ = value;
+          set(requiredLimits->maxComputeWorkgroupSizeZ);
         } else if (key == "maxComputeWorkgroupsPerDimension") {
-          requiredLimits->maxComputeWorkgroupsPerDimension = value;
+          set(requiredLimits->maxComputeWorkgroupsPerDimension);
         } else if (key == "maxImmediateSize") {
-          requiredLimits->maxImmediateSize = value;
+          set(requiredLimits->maxImmediateSize);
         } else if (key == "maxStorageBuffersInVertexStage") {
-          compatLimits->maxStorageBuffersInVertexStage = value;
+          set(compatLimits->maxStorageBuffersInVertexStage);
         } else if (key == "maxStorageBuffersInFragmentStage") {
-          compatLimits->maxStorageBuffersInFragmentStage = value;
+          set(compatLimits->maxStorageBuffersInFragmentStage);
         } else if (key == "maxStorageTexturesInVertexStage") {
-          compatLimits->maxStorageTexturesInVertexStage = value;
+          set(compatLimits->maxStorageTexturesInVertexStage);
         } else if (key == "maxStorageTexturesInFragmentStage") {
-          compatLimits->maxStorageTexturesInFragmentStage = value;
+          set(compatLimits->maxStorageTexturesInFragmentStage);
         } else {
-          throw std::runtime_error("requestDevice: \"" + key +
-                                   "\" in requiredLimits is not a limit.");
+          throw NamedError("OperationError",
+                           "requestDevice: \"" + key +
+                               "\" in requiredLimits is not a limit.");
         }
       }
       out.requiredLimits = requiredLimits;

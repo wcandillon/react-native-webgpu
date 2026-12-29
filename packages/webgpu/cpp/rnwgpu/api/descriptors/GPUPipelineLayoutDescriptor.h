@@ -34,8 +34,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUPipelineLayoutDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUPipelineLayoutDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "bindGroupLayouts")) {
-        auto prop = value.getProperty(runtime, "bindGroupLayouts");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUPipelineLayoutDescriptor", "bindGroupLayouts");
         result->bindGroupLayouts = JSIConverter<std::vector<std::variant<
             std::nullptr_t, std::shared_ptr<GPUBindGroupLayout>>>>::
             fromJSI(runtime, prop, false);
@@ -50,6 +51,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUPipelineLayoutDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUPipelineLayoutDescriptor");
     }
 
     return result;

@@ -30,8 +30,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUComputePassTimestampWrites>> {
     auto result = std::make_unique<rnwgpu::GPUComputePassTimestampWrites>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "querySet")) {
-        auto prop = value.getProperty(runtime, "querySet");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUComputePassTimestampWrites", "querySet");
         result->querySet = JSIConverter<std::shared_ptr<GPUQuerySet>>::fromJSI(
             runtime, prop, false);
       }
@@ -45,6 +46,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUComputePassTimestampWrites>> {
         result->endOfPassWriteIndex =
             JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUComputePassTimestampWrites");
     }
 
     return result;

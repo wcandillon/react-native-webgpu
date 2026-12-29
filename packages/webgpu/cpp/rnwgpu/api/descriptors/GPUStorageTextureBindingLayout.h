@@ -35,8 +35,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUStorageTextureBindingLayout>> {
             JSIConverter<std::optional<wgpu::StorageTextureAccess>>::fromJSI(
                 runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "format")) {
-        auto prop = value.getProperty(runtime, "format");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPUStorageTextureBindingLayout", "format");
         result->format =
             JSIConverter<wgpu::TextureFormat>::fromJSI(runtime, prop, false);
       }
@@ -46,6 +47,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUStorageTextureBindingLayout>> {
             JSIConverter<std::optional<wgpu::TextureViewDimension>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUStorageTextureBindingLayout");
     }
 
     return result;

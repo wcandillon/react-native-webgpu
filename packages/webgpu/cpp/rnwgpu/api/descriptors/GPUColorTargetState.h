@@ -29,8 +29,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUColorTargetState>> {
     auto result = std::make_unique<rnwgpu::GPUColorTargetState>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "format")) {
-        auto prop = value.getProperty(runtime, "format");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUColorTargetState",
+                                        "format");
         result->format =
             JSIConverter<wgpu::TextureFormat>::fromJSI(runtime, prop, false);
       }
@@ -46,6 +47,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUColorTargetState>> {
         result->writeMask =
             JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUColorTargetState");
     }
 
     return result;

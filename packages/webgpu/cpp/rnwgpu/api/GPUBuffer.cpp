@@ -12,6 +12,12 @@ namespace rnwgpu {
 std::shared_ptr<ArrayBuffer>
 GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
   std::lock_guard<std::mutex> lock(_mappingsMutex);
+  if (isMapPending()) {
+    throw NamedError(
+        "OperationError",
+        "GPUBuffer.getMappedRange(): the promise of mapAsync() has not "
+        "resolved yet");
+  }
   const size_t offset = o.value_or(0);
   const uint64_t bufferSize = _instance.GetSize();
   // The rest of the buffer when no size is given.
@@ -24,7 +30,8 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
   // mapping; asking for the writable one of a read mapping logs an error.
   const void *mapped = _instance.GetConstMappedRange(offset, length);
   if (mapped == nullptr) {
-    throw std::runtime_error(
+    throw NamedError(
+        "OperationError",
         "GPUBuffer.getMappedRange(): the buffer is not mapped, or the range is "
         "not within the mapped one (its offset must be a multiple of 8 and its "
         "size a multiple of 4)");
@@ -35,7 +42,8 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
   const uint64_t end = start + length;
   for (const auto &mapping : _mappings) {
     if (mapping.intersects(start, end)) {
-      throw std::runtime_error(
+      throw NamedError(
+          "OperationError",
           "GPUBuffer.getMappedRange(): the range overlaps one that "
           "getMappedRange() already returned for this mapping");
     }
@@ -56,7 +64,8 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
     }
   }
   if (block == nullptr) {
-    throw std::runtime_error(
+    throw NamedError(
+        "RangeError",
         "GPUBuffer.getMappedRange(): could not allocate the mapped range");
   }
   if (!_mappedAtCreation && length > 0) {
@@ -68,6 +77,7 @@ GPUBuffer::getMappedRange(std::optional<size_t> o, std::optional<size_t> size) {
 
 void GPUBuffer::destroy() {
   std::lock_guard<std::mutex> lock(_mappingsMutex);
+  abortPendingMap();
   // Nothing is written back to a buffer that is going away. The views keep
   // their blocks.
   _mappings.clear();
@@ -92,6 +102,7 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
   auto bufferHandle = _instance;
   uint64_t resolvedOffset = offset.value_or(0);
 
+  std::shared_ptr<PendingMap> pending;
   {
     // Dawn does not say which kind of mapping a buffer is in. A buffer can
     // only become mapped from the unmapped state: a call made in any other
@@ -99,6 +110,8 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
     std::lock_guard<std::mutex> lock(_mappingsMutex);
     if (_instance.GetMapState() == wgpu::BufferMapState::Unmapped) {
       _writable = mode == wgpu::MapMode::Write;
+      pending = std::make_shared<PendingMap>();
+      _pendingMap = pending;
     }
   }
 
@@ -111,32 +124,39 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
   auto context =
       async::RuntimeContext::getOrCreate(runtime, _async->instance());
   return context->postTask(
-      [bufferHandle, mode, resolvedOffset,
-       rangeSize](const async::AsyncTaskHandle::ResolveFunction &resolve,
-                  const async::AsyncTaskHandle::RejectFunction &reject) {
+      [bufferHandle, mode, resolvedOffset, rangeSize,
+       pending](const async::AsyncTaskHandle::ResolveFunction &resolve,
+                const async::AsyncTaskHandle::RejectFunction &reject) {
         return bufferHandle.MapAsync(
             mode, resolvedOffset, rangeSize,
             wgpu::CallbackMode::AllowSpontaneous,
-            [resolve, reject](wgpu::MapAsyncStatus status,
-                              wgpu::StringView message) {
-              switch (status) {
-              case wgpu::MapAsyncStatus::Success:
-                resolve(nullptr);
-                break;
-              case wgpu::MapAsyncStatus::CallbackCancelled:
-                reject("MapAsyncStatus::CallbackCancelled");
-                break;
-              case wgpu::MapAsyncStatus::Error:
-                reject("MapAsyncStatus::Error");
-                break;
-              case wgpu::MapAsyncStatus::Aborted:
-                reject("MapAsyncStatus::Aborted");
-                break;
-              default:
-                reject("MapAsyncStatus: " +
-                       std::to_string(static_cast<int>(status)));
-                break;
+            [resolve, reject, pending](wgpu::MapAsyncStatus status,
+                                       wgpu::StringView message) {
+              if (status == wgpu::MapAsyncStatus::Success) {
+                // Runs on the thread of the runtime, right before the promise
+                // resolves.
+                resolve([pending](jsi::Runtime & /*runtime*/) -> jsi::Value {
+                  if (pending != nullptr &&
+                      !pending->finish(PendingMap::State::Settled)) {
+                    throw NamedError("AbortError",
+                                     "GPUBuffer.mapAsync(): the buffer was "
+                                     "unmapped or destroyed before the "
+                                     "promise resolved");
+                  }
+                  return jsi::Value::undefined();
+                });
+                return;
               }
+              if (pending != nullptr) {
+                pending->finish(PendingMap::State::Settled);
+              }
+              const bool aborted =
+                  status == wgpu::MapAsyncStatus::Aborted ||
+                  status == wgpu::MapAsyncStatus::CallbackCancelled;
+              reject(NamedError(aborted ? "AbortError" : "OperationError",
+                                message.length
+                                    ? std::string(message.data, message.length)
+                                    : "GPUBuffer.mapAsync() failed"));
             });
       },
       _ticker);
@@ -144,6 +164,7 @@ async::AsyncTaskHandle GPUBuffer::mapAsync(jsi::Runtime &runtime,
 
 void GPUBuffer::unmap() {
   std::lock_guard<std::mutex> lock(_mappingsMutex);
+  abortPendingMap();
   if (_writable) {
     for (const auto &mapping : _mappings) {
       const size_t length = static_cast<size_t>(mapping.end - mapping.start);
@@ -172,6 +193,10 @@ double GPUBuffer::getUsage() {
 }
 
 wgpu::BufferMapState GPUBuffer::getMapState() {
+  std::lock_guard<std::mutex> lock(_mappingsMutex);
+  if (isMapPending()) {
+    return wgpu::BufferMapState::Pending;
+  }
   return _instance.GetMapState();
 }
 

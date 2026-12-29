@@ -29,13 +29,15 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUQuerySetDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUQuerySetDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "type")) {
-        auto prop = value.getProperty(runtime, "type");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUQuerySetDescriptor",
+                                        "type");
         result->type =
             JSIConverter<wgpu::QueryType>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "count")) {
-        auto prop = value.getProperty(runtime, "count");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUQuerySetDescriptor",
+                                        "count");
         result->count = JSIConverter<double>::fromJSI(runtime, prop, false);
       }
       if (value.hasProperty(runtime, "label")) {
@@ -43,6 +45,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUQuerySetDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUQuerySetDescriptor");
     }
 
     return result;

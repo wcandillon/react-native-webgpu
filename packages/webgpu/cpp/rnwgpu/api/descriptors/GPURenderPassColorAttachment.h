@@ -36,8 +36,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPassColorAttachment>> {
     auto result = std::make_unique<rnwgpu::GPURenderPassColorAttachment>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "view")) {
-        auto prop = value.getProperty(runtime, "view");
+      {
+        auto prop = getRequiredProperty(runtime, value,
+                                        "GPURenderPassColorAttachment", "view");
         result->view = textureViewFromJSI(runtime, prop);
       }
       if (value.hasProperty(runtime, "depthSlice")) {
@@ -57,16 +58,20 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPassColorAttachment>> {
             JSIConverter<std::optional<std::shared_ptr<GPUColor>>>::fromJSI(
                 runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "loadOp")) {
-        auto prop = value.getProperty(runtime, "loadOp");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderPassColorAttachment", "loadOp");
         result->loadOp =
             JSIConverter<wgpu::LoadOp>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "storeOp")) {
-        auto prop = value.getProperty(runtime, "storeOp");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderPassColorAttachment", "storeOp");
         result->storeOp =
             JSIConverter<wgpu::StoreOp>::fromJSI(runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPURenderPassColorAttachment");
     }
 
     return result;

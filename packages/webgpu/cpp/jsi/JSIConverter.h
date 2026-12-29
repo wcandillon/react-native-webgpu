@@ -32,6 +32,24 @@ namespace rnwgpu {
 
 namespace jsi = facebook::jsi;
 
+// The value of a `required` member of a WebIDL dictionary, a TypeError when it
+// is missing (or undefined, which is the same to WebIDL).
+inline jsi::Value getRequiredProperty(jsi::Runtime& runtime, const jsi::Object& object, const char* dictionary,
+                                      const char* member) {
+  auto value = object.getProperty(runtime, member);
+  if (value.isUndefined()) {
+    throw RangeTypeError(std::string("Failed to read the '") + member + "' property from '" + dictionary +
+                         "': required member is undefined.");
+  }
+  return value;
+}
+
+// For a value that is not an object where a dictionary with required members
+// is expected.
+[[noreturn]] inline void throwNotADictionary(const char* dictionary) {
+  throw RangeTypeError(std::string("The provided value is not of type '") + dictionary + "'.");
+}
+
 // Unknown type (error)
 template <typename ArgType, typename Enable = void> struct JSIConverter {
   static ArgType fromJSI(jsi::Runtime&, const jsi::Value&, bool outOfBound) {

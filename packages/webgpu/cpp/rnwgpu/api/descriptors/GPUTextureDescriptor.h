@@ -39,8 +39,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUTextureDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPUTextureDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "size")) {
-        auto prop = value.getProperty(runtime, "size");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUTextureDescriptor", "size");
         result->size = JSIConverter<std::shared_ptr<GPUExtent3D>>::fromJSI(
             runtime, prop, false);
       }
@@ -60,13 +61,15 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUTextureDescriptor>> {
             JSIConverter<std::optional<wgpu::TextureDimension>>::fromJSI(
                 runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "format")) {
-        auto prop = value.getProperty(runtime, "format");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUTextureDescriptor",
+                                        "format");
         result->format =
             JSIConverter<wgpu::TextureFormat>::fromJSI(runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "usage")) {
-        auto prop = value.getProperty(runtime, "usage");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUTextureDescriptor",
+                                        "usage");
         result->usage = JSIConverter<double>::fromJSI(runtime, prop, false);
       }
       if (value.hasProperty(runtime, "viewFormats")) {
@@ -87,6 +90,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUTextureDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUTextureDescriptor");
     }
 
     return result;

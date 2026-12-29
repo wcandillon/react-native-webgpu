@@ -32,8 +32,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUVertexBufferLayout>> {
     auto result = std::make_unique<rnwgpu::GPUVertexBufferLayout>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "arrayStride")) {
-        auto prop = value.getProperty(runtime, "arrayStride");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUVertexBufferLayout",
+                                        "arrayStride");
         result->arrayStride =
             JSIConverter<double>::fromJSI(runtime, prop, false);
       }
@@ -43,13 +44,16 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPUVertexBufferLayout>> {
             JSIConverter<std::optional<wgpu::VertexStepMode>>::fromJSI(
                 runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "attributes")) {
-        auto prop = value.getProperty(runtime, "attributes");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUVertexBufferLayout",
+                                        "attributes");
         result->attributes = JSIConverter<
             std::vector<std::shared_ptr<GPUVertexAttribute>>>::fromJSI(runtime,
                                                                        prop,
                                                                        false);
       }
+    } else {
+      throwNotADictionary("GPUVertexBufferLayout");
     }
 
     return result;

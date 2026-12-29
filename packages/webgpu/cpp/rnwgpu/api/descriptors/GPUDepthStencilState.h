@@ -38,8 +38,9 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUDepthStencilState>> {
     auto result = std::make_unique<rnwgpu::GPUDepthStencilState>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "format")) {
-        auto prop = value.getProperty(runtime, "format");
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUDepthStencilState",
+                                        "format");
         result->format =
             JSIConverter<wgpu::TextureFormat>::fromJSI(runtime, prop, false);
       }
@@ -91,6 +92,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUDepthStencilState>> {
         result->depthBiasClamp =
             JSIConverter<std::optional<double>>::fromJSI(runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUDepthStencilState");
     }
 
     return result;

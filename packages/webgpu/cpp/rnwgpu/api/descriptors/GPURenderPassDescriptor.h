@@ -43,8 +43,9 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPassDescriptor>> {
     auto result = std::make_unique<rnwgpu::GPURenderPassDescriptor>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "colorAttachments")) {
-        auto prop = value.getProperty(runtime, "colorAttachments");
+      {
+        auto prop = getRequiredProperty(
+            runtime, value, "GPURenderPassDescriptor", "colorAttachments");
         result->colorAttachments = JSIConverter<std::vector<std::variant<
             std::nullptr_t, std::shared_ptr<GPURenderPassColorAttachment>>>>::
             fromJSI(runtime, prop, false);
@@ -79,6 +80,8 @@ struct JSIConverter<std::shared_ptr<rnwgpu::GPURenderPassDescriptor>> {
         result->label = JSIConverter<std::optional<std::string>>::fromJSI(
             runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPURenderPassDescriptor");
     }
 
     return result;

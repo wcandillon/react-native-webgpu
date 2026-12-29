@@ -35,11 +35,12 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupEntry>> {
     auto result = std::make_unique<rnwgpu::GPUBindGroupEntry>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "binding")) {
-        result->binding = value.getProperty(runtime, "binding").asNumber();
-      }
-      if (value.hasProperty(runtime, "resource")) {
-        auto prop = value.getProperty(runtime, "resource");
+      result->binding =
+          getRequiredProperty(runtime, value, "GPUBindGroupEntry", "binding")
+              .asNumber();
+      {
+        auto prop = getRequiredProperty(runtime, value, "GPUBindGroupEntry",
+                                        "resource");
         if (prop.isObject()) {
           auto obj = prop.getObject(runtime);
           if (obj.hasNativeState<rnwgpu::GPUSampler>(runtime)) {
@@ -65,6 +66,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupEntry>> {
                                                                     prop,
                                                                     false);
           }
+        } else {
+          throwNotADictionary("GPUBindingResource");
         }
         // result->resource = JSIConverter<std::variant<
         //     std::shared_ptr<GPUSampler>, std::shared_ptr<GPUTextureView>,
@@ -72,6 +75,8 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBindGroupEntry>> {
         //     std::shared_ptr<GPUExternalTexture>>>::fromJSI(runtime, prop,
         //                                                    false);
       }
+    } else {
+      throwNotADictionary("GPUBindGroupEntry");
     }
 
     return result;

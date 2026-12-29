@@ -28,18 +28,22 @@ template <> struct JSIConverter<std::shared_ptr<rnwgpu::GPUBlendState>> {
     auto result = std::make_unique<rnwgpu::GPUBlendState>();
     if (!outOfBounds && arg.isObject()) {
       auto value = arg.getObject(runtime);
-      if (value.hasProperty(runtime, "color")) {
-        auto prop = value.getProperty(runtime, "color");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUBlendState", "color");
         result->color =
             JSIConverter<std::shared_ptr<GPUBlendComponent>>::fromJSI(
                 runtime, prop, false);
       }
-      if (value.hasProperty(runtime, "alpha")) {
-        auto prop = value.getProperty(runtime, "alpha");
+      {
+        auto prop =
+            getRequiredProperty(runtime, value, "GPUBlendState", "alpha");
         result->alpha =
             JSIConverter<std::shared_ptr<GPUBlendComponent>>::fromJSI(
                 runtime, prop, false);
       }
+    } else {
+      throwNotADictionary("GPUBlendState");
     }
 
     return result;

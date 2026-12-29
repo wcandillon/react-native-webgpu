@@ -4,18 +4,21 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
+
+#include "NamedError.h"
 
 namespace rnwgpu {
 
 // Thrown when a JS number cannot be converted to a WebIDL [EnforceRange]
-// integer. The host function wrappers in NativeObject rethrow it as a JS
-// TypeError, which is what browsers throw for the same input.
-class RangeTypeError : public std::invalid_argument {
+// integer, or to any other WebIDL type. The host function wrappers in
+// NativeObject rethrow it as a JS TypeError, which is what browsers throw for
+// the same input.
+class RangeTypeError : public NamedError {
 public:
-  using std::invalid_argument::invalid_argument;
+  explicit RangeTypeError(const std::string &message)
+      : NamedError("TypeError", message) {}
 };
 
 namespace detail {

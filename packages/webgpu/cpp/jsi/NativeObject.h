@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "EnforceRange.h"
+#include "JSErrors.h"
 #include "JSICache.h"
 #include "WGPULogger.h"
 
@@ -581,20 +582,17 @@ protected:
   // ============================================================
 
   /**
-   * Runs a host function body, turning a RangeTypeError (a JS number outside
-   * its WebIDL [EnforceRange] integer range, see EnforceRange.h) into a JS
-   * TypeError, as browsers throw for the same input. Everything else
-   * propagates unchanged.
+   * Runs a host function body, turning a NamedError into the JS error of that
+   * name (see JSErrors.h): a RangeTypeError (a JS number outside its WebIDL
+   * [EnforceRange] integer range, see EnforceRange.h) into a TypeError, as
+   * browsers throw for the same input. Everything else propagates unchanged.
    */
   template <typename Body>
   static jsi::Value withWebIDLConversions(jsi::Runtime &runtime, Body &&body) {
     try {
       return body();
-    } catch (const RangeTypeError &error) {
-      auto typeError = runtime.global().getPropertyAsFunction(runtime, "TypeError");
-      throw jsi::JSError(runtime,
-                         typeError.callAsConstructor(
-                             runtime, jsi::String::createFromUtf8(runtime, error.what())));
+    } catch (const NamedError &error) {
+      throw jsi::JSError(runtime, makeJSError(runtime, error));
     }
   }
 

@@ -109,6 +109,12 @@ void AsyncTaskHandle::State::schedule(Action action) {
       } catch (...) {
         // Rejected already, or the runtime refused: nothing more to do.
       }
+    } catch (const NamedError &error) {
+      try {
+        promiseRef->reject(error);
+      } catch (...) {
+        // Rejected already, or the runtime refused: nothing more to do.
+      }
     } catch (const std::exception &error) {
       try {
         promiseRef->reject(error.what());
@@ -145,7 +151,7 @@ AsyncTaskHandle::State::createResolveFunction() {
 
 AsyncTaskHandle::RejectFunction AsyncTaskHandle::State::createRejectFunction() {
   auto weakSelf = std::weak_ptr<State>(shared_from_this());
-  return [weakSelf](std::string reason) {
+  return [weakSelf](NamedError reason) {
     if (auto self = weakSelf.lock()) {
       self->settle([reason = std::move(reason)](jsi::Runtime & /*runtime*/,
                                                 rnwgpu::Promise &promise) {
@@ -186,7 +192,7 @@ AsyncTaskHandle::createResolveFunction() const {
 
 AsyncTaskHandle::RejectFunction AsyncTaskHandle::createRejectFunction() const {
   if (!_state) {
-    return [](std::string) {};
+    return [](NamedError) {};
   }
   return _state->createRejectFunction();
 }
