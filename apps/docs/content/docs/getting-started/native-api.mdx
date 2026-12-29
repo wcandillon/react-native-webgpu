@@ -9,6 +9,7 @@ React Native WebGPU implements the WebGPU API as the browser does. Where a platf
 - **[Threading](#threading-model):** WebGPU runs on the JS thread, the UI thread or a worklet runtime.
 - **[Background GPU work on iOS](#background-gpu-work-on-ios):** work submitted in the background is held until the app returns.
 - **[Mapped buffers](#mapped-buffers):** `unmap()` does not detach the `ArrayBuffer` of a mapped range.
+- **[Errors](#errors):** a failure is a plain `Error` with the name the spec gives it, not a `DOMException`.
 - **[Loading images](#loading-images):** `createImageBitmap` also takes an `ArrayBuffer`.
 - **[High bit depth](#high-bit-depth):** a canvas format with more than 8 bits per channel on each platform.
 - **[Native textures](#native-textures):** camera frames, video frames and native buffers, without a copy.
@@ -61,6 +62,24 @@ Hermes has no way to detach an `ArrayBuffer`, so here it keeps its length and it
 - What it holds after `unmap()` or `destroy()` is not something to rely on: copy what you need before. A later read mapping of the same buffer may change it.
 
 Code written for the browser behaves the same, as long as it does not count on a detached `ArrayBuffer` being empty.
+
+## Errors
+
+React Native has no `DOMException`. Where the spec has one, you get an `Error` with the same `name`, so check the name rather than the class:
+
+```tsx
+try {
+  await buffer.mapAsync(GPUMapMode.READ);
+} catch (error) {
+  if (error instanceof Error && error.name === "AbortError") {
+    // The buffer was unmapped or destroyed in the meantime.
+    return;
+  }
+  throw error;
+}
+```
+
+Invalid input fails as in the browser: a descriptor without a required member, such as a pipeline without `layout`, throws a `TypeError`.
 
 ## Loading images
 
