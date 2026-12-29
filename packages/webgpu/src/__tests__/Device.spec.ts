@@ -296,6 +296,9 @@ describe("Device", () => {
             device.createSampler({
               maxAnisotropy: 0, // Invalid: must be at least 1
             });
+            // Chrome holds the error back until something is submitted, here
+            // and in the tests below.
+            device.queue.submit([]);
           });
         }),
       ),
@@ -349,6 +352,7 @@ describe("Device", () => {
             const timeout = setTimeout(settle, 2000);
             device.addEventListener("uncapturederror", settle);
             device.createSampler({ maxAnisotropy: 0 });
+            device.queue.submit([]);
           });
         }),
     );
@@ -425,8 +429,10 @@ describe("Device", () => {
               }
               // A second error, once the first one is delivered.
               device.createSampler({ maxAnisotropy: 0 });
+              device.queue.submit([]);
             });
             device.createSampler({ maxAnisotropy: 0 });
+            device.queue.submit([]);
           });
         }),
     );
@@ -470,6 +476,7 @@ describe("Device", () => {
               const timeout = setTimeout(done, 2000);
               device.addEventListener("uncapturederror", done);
               device.createSampler({ maxAnisotropy: 0 });
+              device.queue.submit([]);
             });
           return nextError()
             .then(() => {

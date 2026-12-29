@@ -405,6 +405,32 @@ jobs:
               exit 1
             }
 
+  # The e2e suite again, in Chrome instead of our app (yarn test:ref): what a
+  # test expects has to be what a browser does. Chrome rather than Dawn's Node
+  # bindings (yarn test:node), which abort the process on some invalid input.
+  # On a hosted macOS runner, which has a GPU that Metal can use, to leave the
+  # self-hosted machine to the jobs that need it.
+  test-reference:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup
+        uses: ./.github/actions/setup
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The version puppeteer is pinned to.
+      - name: Install Chrome
+        working-directory: packages/webgpu
+        run: yarn puppeteer browsers install chrome
+
+      - name: Run the e2e tests in Chrome
+        working-directory: packages/webgpu
+        run: yarn test:ref --ci
+
   # The C++ unit tests, built for the host (yarn test:cpp). A job of their
   # own, so that a failing test is reported in a minute or two rather than
   # after the Android job's setup, and so that a googletest download that

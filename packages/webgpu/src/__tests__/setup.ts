@@ -366,7 +366,8 @@ class ReferenceTestingClient implements TestingClient {
   }
   async dispose() {
     if (this.browser && !DEBUG) {
-      this.browser.close();
+      // Awaited: jest fails the run when the page logs after the tests.
+      await this.browser.close();
     }
   }
 }
