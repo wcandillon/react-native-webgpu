@@ -7,14 +7,16 @@ import { mat4, vec3, vec4 } from "wgpu-matrix";
 import { useWebGPU } from "../components/useWebGPU";
 import { mesh } from "../components/meshes/stanfordDragon";
 
-const kMaxNumLights = 1024;
 const lightExtentMin = vec3.fromValues(-50, -30, -50);
 const lightExtentMax = vec3.fromValues(50, 50, 50);
 
 import {
+  MAX_NUM_LIGHTS,
+  TILE,
   fragmentDeferredRendering,
   fragmentGBuffersDebugView,
   fragmentWriteGBuffers,
+  lightCulling,
   lightUpdate,
   vertexTextureQuad,
   vertexWriteGBuffers,
@@ -196,6 +198,13 @@ export function DeferedRendering() {
             type: "uniform",
           },
         },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: {
+            type: "read-only-storage",
+          },
+        },
       ],
     });
 
@@ -357,7 +366,7 @@ export function DeferedRendering() {
     const extent = vec3.sub(lightExtentMax, lightExtentMin);
     const lightDataStride = 8;
     const bufferSizeInByte =
-      Float32Array.BYTES_PER_ELEMENT * lightDataStride * kMaxNumLights;
+      Float32Array.BYTES_PER_ELEMENT * lightDataStride * MAX_NUM_LIGHTS;
     const lightsBuffer = device.createBuffer({
       size: bufferSizeInByte,
       usage: GPUBufferUsage.STORAGE,
@@ -370,7 +379,7 @@ export function DeferedRendering() {
     const lightData = new Float32Array(lightsBuffer.getMappedRange());
     const tmpVec4 = vec4.create();
     let offset = 0;
-    for (let i = 0; i < kMaxNumLights; i++) {
+    for (let i = 0; i < MAX_NUM_LIGHTS; i++) {
       offset = lightDataStride * i;
       // position
       for (let i = 0; i < 3; i++) {
@@ -411,6 +420,33 @@ export function DeferedRendering() {
         }),
       },
     });
+    const columns = Math.ceil(canvas.width / TILE);
+    const rows = Math.ceil(canvas.height / TILE);
+    const lightTilesBuffer = device.createBuffer({
+      size: columns * rows * (MAX_NUM_LIGHTS / 8),
+      usage: GPUBufferUsage.STORAGE,
+    });
+    const lightCullingComputePipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: {
+        module: device.createShaderModule({
+          code: lightCulling,
+        }),
+      },
+    });
+    const lightCullingDepthBindGroup = device.createBindGroup({
+      layout: lightCullingComputePipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: gBufferTextureViews[2] }],
+    });
+    const lightCullingBindGroup = device.createBindGroup({
+      layout: lightCullingComputePipeline.getBindGroupLayout(1),
+      entries: [
+        lightsBuffer,
+        configUniformBuffer,
+        cameraUniformBuffer,
+        lightTilesBuffer,
+      ].map((buffer, binding) => ({ binding, resource: { buffer } })),
+    });
     const lightsBufferBindGroup = device.createBindGroup({
       layout: lightsBufferBindGroupLayout,
       entries: [
@@ -430,6 +466,12 @@ export function DeferedRendering() {
           binding: 2,
           resource: {
             buffer: cameraUniformBuffer,
+          },
+        },
+        {
+          binding: 3,
+          resource: {
+            buffer: lightTilesBuffer,
           },
         },
       ],
@@ -532,7 +574,15 @@ export function DeferedRendering() {
         const lightPass = commandEncoder.beginComputePass();
         lightPass.setPipeline(lightUpdateComputePipeline);
         lightPass.setBindGroup(0, lightsBufferComputeBindGroup);
-        lightPass.dispatchWorkgroups(Math.ceil(kMaxNumLights / 64));
+        lightPass.dispatchWorkgroups(Math.ceil(MAX_NUM_LIGHTS / 64));
+        // Find the lights that reach each tile
+        lightPass.setPipeline(lightCullingComputePipeline);
+        lightPass.setBindGroup(0, lightCullingDepthBindGroup);
+        lightPass.setBindGroup(1, lightCullingBindGroup);
+        lightPass.dispatchWorkgroups(
+          Math.ceil(columns / 4),
+          Math.ceil(rows / 4),
+        );
         lightPass.end();
       }
 

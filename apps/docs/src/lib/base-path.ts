@@ -13,3 +13,6 @@ export const basePath =
   process.env.GITHUB_PAGES === "true" && process.env.NODE_ENV === "production"
     ? "/react-native-webgpu"
     : "";
+
+/** Where the site is deployed, for the files that need absolute URLs. */
+export const siteUrl = "https://wcandillon.github.io/react-native-webgpu";

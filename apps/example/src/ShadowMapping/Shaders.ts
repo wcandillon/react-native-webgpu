@@ -219,7 +219,101 @@ fn main(
 }
 `;
 
-export const fragmentDeferredRendering = /* wgsl */ `@group(0) @binding(0) var gBufferNormal: texture_2d<f32>;
+/** The size of a tile, in pixels. */
+export const TILE = 16;
+export const MAX_NUM_LIGHTS = 1024;
+
+// The lights that reach each tile of the canvas, one bit per light.
+const lightTileWGSL = /* wgsl */ `const TILE = ${TILE}u;
+struct LightTile {
+  lights: array<u32, ${MAX_NUM_LIGHTS / 32}>,
+}
+fn tilesPerRow(size: vec2u) -> u32 {
+  return (size.x + TILE - 1) / TILE;
+}
+`;
+
+/**
+ * Finds the lights that can reach what each tile shows, from its depths. A
+ * pixel then only goes through these, instead of through all the lights.
+ */
+export const lightCulling = /* wgsl */ `${lightTileWGSL}
+@group(0) @binding(0) var gBufferDepth: texture_depth_2d;
+
+struct LightData {
+  position : vec4f,
+  color : vec3f,
+  radius : f32,
+}
+struct Config {
+  numLights : u32,
+}
+struct Camera {
+  viewProjectionMatrix : mat4x4f,
+  invViewProjectionMatrix : mat4x4f,
+}
+@group(1) @binding(0) var<storage, read> lights: array<LightData>;
+@group(1) @binding(1) var<uniform> config: Config;
+@group(1) @binding(2) var<uniform> camera: Camera;
+@group(1) @binding(3) var<storage, read_write> tiles: array<LightTile>;
+
+@compute @workgroup_size(4, 4)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(gBufferDepth);
+  let start = id.xy * TILE;
+  if (any(start >= size)) {
+    return;
+  }
+  let end = min(start + TILE, size);
+  let index = id.y * tilesPerRow(size) + id.x;
+
+  // The depths of the tile, without the sky: it is not lit.
+  var near = 1.0;
+  var far = 0.0;
+  for (var y = start.y; y < end.y; y++) {
+    for (var x = start.x; x < end.x; x++) {
+      let depth = textureLoad(gBufferDepth, vec2u(x, y), 0);
+      near = min(near, depth);
+      if (depth < 1.0) {
+        far = max(far, depth);
+      }
+    }
+  }
+
+  // The box around the tile between these depths, in world space.
+  var low = vec3f(1e9);
+  var high = vec3f(-1e9);
+  for (var corner = 0u; corner < 8; corner++) {
+    let pixel = select(start, end, vec2<bool>((corner & 1) != 0, (corner & 2) != 0));
+    let uv = vec2f(pixel) / vec2f(size);
+    let depth = select(near, far, (corner & 4) != 0);
+    let world = camera.invViewProjectionMatrix * vec4f(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1);
+    low = min(low, world.xyz / world.w);
+    high = max(high, world.xyz / world.w);
+  }
+
+  for (var word = 0u; word * 32 < config.numLights; word++) {
+    var found = 0u;
+    for (var bit = 0u; bit < 32 && near < 1.0; bit++) {
+      let i = word * 32 + bit;
+      if (i >= config.numLights) {
+        break;
+      }
+      let position = lights[i].position.xyz;
+      // A bit further than its radius, for the rounding errors.
+      let reach = lights[i].radius * 1.001;
+      let gap = position - clamp(position, low, high);
+      if (dot(gap, gap) < reach * reach) {
+        found |= 1u << bit;
+      }
+    }
+    tiles[index].lights[word] = found;
+  }
+}
+`;
+
+export const fragmentDeferredRendering = /* wgsl */ `${lightTileWGSL}
+@group(0) @binding(0) var gBufferNormal: texture_2d<f32>;
 @group(0) @binding(1) var gBufferAlbedo: texture_2d<f32>;
 @group(0) @binding(2) var gBufferDepth: texture_depth_2d;
 
@@ -242,6 +336,7 @@ struct Camera {
 }
 @group(1) @binding(1) var<uniform> config: Config;
 @group(1) @binding(2) var<uniform> camera: Camera;
+@group(1) @binding(3) var<storage, read> tiles: array<LightTile>;
 
 fn world_from_screen_coord(coord : vec2f, depth_sample: f32) -> vec3f {
   // reconstruct world-space position from the screen coordinate.
@@ -284,16 +379,23 @@ fn main(
     0
   ).rgb;
 
-  for (var i = 0u; i < config.numLights; i++) {
-    let L = lightsBuffer.lights[i].position.xyz - position;
-    let distance = length(L);
-    if (distance > lightsBuffer.lights[i].radius) {
-      continue;
+  let tile = vec2u(coord.xy) / TILE;
+  let index = tile.y * tilesPerRow(bufferSize) + tile.x;
+  for (var word = 0u; word * 32 < config.numLights; word++) {
+    var lights = tiles[index].lights[word];
+    while (lights != 0) {
+      let i = word * 32 + firstTrailingBit(lights);
+      lights &= lights - 1;
+      let L = lightsBuffer.lights[i].position.xyz - position;
+      let distance = length(L);
+      if (distance > lightsBuffer.lights[i].radius) {
+        continue;
+      }
+      let lambert = max(dot(normal, normalize(L)), 0.0);
+      result += vec3f(
+        lambert * pow(1.0 - distance / lightsBuffer.lights[i].radius, 2.0) * lightsBuffer.lights[i].color * albedo
+      );
     }
-    let lambert = max(dot(normal, normalize(L)), 0.0);
-    result += vec3f(
-      lambert * pow(1.0 - distance / lightsBuffer.lights[i].radius, 2.0) * lightsBuffer.lights[i].color * albedo
-    );
   }
 
   // some manual ambient

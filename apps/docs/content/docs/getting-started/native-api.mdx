@@ -81,6 +81,8 @@ try {
 
 Invalid input fails as in the browser: a descriptor without a required member, such as a pipeline without `layout`, throws a `TypeError`.
 
+Some errors only happen on some phones: a lost device (`device.lost`), an out of memory error, or a pipeline that the Vulkan driver refuses with `VK_ERROR_UNKNOWN`. Listen to them in production too, with the GPU and the driver of the phone. [Debugging & Monitoring](/docs/getting-started/debugging-and-monitoring) shows how to report them.
+
 ## Loading images
 
 This module provides a `createImageBitmap` function you can use with `copyExternalImageToTexture`.
