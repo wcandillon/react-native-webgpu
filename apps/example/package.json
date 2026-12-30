@@ -20,6 +20,8 @@
     "@react-navigation/native": "^7.5.2",
     "@react-navigation/stack": "7.12.2",
     "@react-three/fiber": "^9.4.0",
+    "@retine/react-native": "0.8.2",
+    "@retine/sdk": "0.8.2",
     "@tensorflow/tfjs": "^4.22.0",
     "@tensorflow/tfjs-backend-webgpu": "^4.22.0",
     "@tensorflow/tfjs-vis": "^1.5.1",

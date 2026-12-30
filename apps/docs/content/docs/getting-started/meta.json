@@ -2,6 +2,7 @@
   "title": "Getting Started",
   "pages": [
     "installation",
+    "debugging-and-monitoring",
     "expo",
     "canvas",
     "offscreen-canvas",

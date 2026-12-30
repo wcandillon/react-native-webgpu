@@ -9,6 +9,8 @@ import type { Routes } from "./Route";
 import { Home } from "./Home";
 import { Tests } from "./Tests";
 import { useAssets } from "./components/useAssets";
+import { navigationRef } from "./monitoring/navigation";
+import { startMonitoring } from "./monitoring/retine";
 import {
   Cube,
   TexturedCube,
@@ -63,6 +65,8 @@ import { NativeBufferView } from "./NativeBufferView";
 import "fast-text-encoding";
 window.parent = window;
 const CI = process.env.CI === "true";
+
+startMonitoring();
 
 const Stack = createStackNavigator<Routes>();
 
@@ -139,7 +143,7 @@ function App() {
   }
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <NavigationContainer linking={linking}>
+      <NavigationContainer ref={navigationRef} linking={linking}>
         <Stack.Navigator
           initialRouteName={CI ? "Tests" : "Home"}
           screenOptions={{ cardStyle: { flex: 1 } }}
