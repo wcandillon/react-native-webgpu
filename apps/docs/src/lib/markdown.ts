@@ -57,6 +57,8 @@ const cleanProse = (text: string, page: Page) =>
           ? `](${siteUrl}${(path ?? page.url).replace(/\/$/, "")}/index.md${hash})`
           : link,
     )
+    // A button that copies a prompt is the prompt.
+    .replace(/<CopyPrompt\s+prompt="([^"]*)"\s*\/>/g, "> $1")
     // A video is what its label says.
     .replace(
       /<LoopVideo[^>]*?\slabel="([^"]*)"[^>]*>\s*([\s\S]*?)\s*<\/LoopVideo>/g,
