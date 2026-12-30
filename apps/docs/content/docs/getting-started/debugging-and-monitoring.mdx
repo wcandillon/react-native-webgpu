@@ -2,3 +2,92 @@
 title: Debugging & Monitoring
 description: Agentic debugging in dev. GPU monitoring in prod.
 ---
+
+[retine.dev](https://retine.dev) is a GPU monitoring and agentic debugger I created to help me fix bugs in my own GPU user experiences.
+The Rétine SDK is built for React Native WebGPU & Skia. In production, it reports WebGPU errors, lost devices and performance hotspots, with the GPU and the driver they happen on.
+The SDK is currently enabled by default in release builds of `apps/example`.
+
+You can read more about it in this [blog post](https://wcandillon.dev/articles/know-your-gpu-fleet).
+
+## Setup
+
+Your coding agent can do the whole setup, from creating the project to checking that the reports arrive. Paste this prompt in your app's repository:
+
+```text
+Set up Rétine in this app with the "React Native WebGPU setup prompt" of
+https://wcandillon.github.io/retine.dev/docs/getting-started/index.md
+```
+
+To do it yourself, install both packages. They contain no native code:
+
+```npm
+npm i @retine/sdk @retine/react-native
+```
+
+Create a project on [retine.dev](https://retine.dev/dashboard/), and copy its ID, write key and endpoint from **Settings → SDK**. Then observe the device you draw with, and the canvas you draw to:
+
+```tsx
+import { useRef } from "react";
+import { init, useObserve, useObserveCanvas } from "@retine/react-native";
+import { Canvas, useDevice, type CanvasRef } from "react-native-webgpu";
+
+const retine = init({
+  projectId: "<project id>",
+  key: "<write key>",
+  endpoint: "<endpoint>",
+  app: { name: "my-app", version: "1.0.0" },
+  development: __DEV__,
+  performance: true,
+});
+
+export function Chart() {
+  const ref = useRef<CanvasRef>(null);
+  const { adapter, device } = useDevice();
+  useObserve(retine, device, { adapter: adapter ?? undefined, name: "chart" });
+  useObserveCanvas(retine, ref, { label: "chart" });
+  // Render with the device
+  return <Canvas ref={ref} style={{ flex: 1 }} />;
+}
+```
+
+The [React Native guide](https://wcandillon.github.io/retine.dev/docs/react-native/) covers the other options, and [What is collected](https://wcandillon.github.io/retine.dev/docs/what-is-collected/) lists what leaves the phone.
+
+A crash in the GPU driver ends the app before JavaScript can report it: pair Rétine with a native crash reporter.
+
+## Examples
+
+Here are two examples of Rétine being useful in our own example app.
+
+In the first one, it reported a pipeline that the Vulkan driver of a Galaxy S25 Edge refuses. An agent was able to find the reason and work around it.
+
+<LoopVideo
+  name="lotus-driver-bug"
+  label="The Rétine dashboard shows an error of the Lotus example on a Galaxy S25 Edge: CreateComputePipelines failed with VK_ERROR_UNKNOWN. The report is handed to an agent. It finds that the Adreno driver misreads a struct that goes straight from a storage buffer to a function, and copies it to a variable first. The example then draws, and the issue is resolved with a note"
+>
+  From VK_ERROR_UNKNOWN on an Adreno 830 to its fix, [#683](https://github.com/wcandillon/react-native-webgpu/pull/683)
+</LoopVideo>
+
+The error is `CreateComputePipelines failed with VK_ERROR_UNKNOWN`, or `CreateGraphicsPipelines` for a render pipeline. On Adreno 8xx GPUs, one cause is a struct that goes straight from a storage buffer to a function: the driver loses its layout, reads the wrong values, and can fail to compile the shader.
+Until [Dawn works around it](https://crbug.com/600081564), copy the struct to a variable first:
+
+```wgsl
+// Can fail on Adreno 8xx
+let d = distanceTo(drawings[i], center);
+
+// Works
+var drawing = drawings[i];
+let d = distanceTo(drawing, center);
+```
+
+Rétine also measures how smoothly each screen runs on each GPU.
+In the second example, it showed our deferred rendering example at 1.1 frames per second on a Nokia 6.2 (Adreno 509), where half of the examples run at 58 or more. An agent looked for the reason.
+
+<LoopVideo
+  name="deferred-rendering"
+  label="The Performance page of Rétine opens the frame intervals by GPU configuration: on the Adreno 509 of a Nokia 6.2, the slowest example takes 924 ms per frame. An agent finds that each pixel goes through the 128 lights of the scene, and adds a compute pass that finds the lights of each tile. Two phones then play the example side by side, at 1.1 and at 10 frames per second"
+>
+  From 1.1 to 10 frames per second on a Nokia 6.2, measured before and after the fix
+</LoopVideo>
+
+The fragment shader went through all 128 lights of the scene for every pixel, although only a few of them are close enough to light it.
+The fix is a compute pass that finds the lights that reach each tile of 16 by 16 pixels. The fragment shader then only goes through these, and the picture stays the same, pixel for pixel.

@@ -15,6 +15,8 @@ export const docs = defineDocs({
 
 export const api = defineDocs({
   dir: "content/api",
+  // For the pages whose types are generated, see src/lib/markdown.ts.
+  docs: { postprocess: { includeProcessedMarkdown: true } },
 });
 
 export default defineConfig({

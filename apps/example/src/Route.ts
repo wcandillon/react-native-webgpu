@@ -17,6 +17,7 @@ export type Routes = {
   MNISTInference: undefined;
   ABuffer: undefined;
   Particles: undefined;
+  Lotus: undefined;
   ShadowMapping: undefined;
   DeferedRendering: undefined;
   ReversedZ: undefined;

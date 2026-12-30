@@ -29,6 +29,7 @@ import { ComputeBoids } from "./ComputeBoids";
 import { Wireframe } from "./Wireframe";
 import { Resize } from "./Resize";
 import { Particules } from "./Particles";
+import { Lotus } from "./Lotus";
 import { DeferedRendering, ShadowMapping } from "./ShadowMapping";
 import { SamplerParameters } from "./Sampler";
 import { ReversedZ } from "./ReversedZ";
@@ -98,6 +99,7 @@ const linking: LinkingOptions<Routes> = {
       DeferedRendering: "deferred-rendering",
       Wireframe: "wireframe",
       Particles: "particles",
+      Lotus: "lotus",
       Resize: "resize",
       Tests: "tests",
       GradientTiles: "gradient-tiles",
@@ -178,6 +180,7 @@ function App() {
           <Stack.Screen name="DeferedRendering" component={DeferedRendering} />
           <Stack.Screen name="Wireframe" component={Wireframe} />
           <Stack.Screen name="Particles" component={Particules} />
+          <Stack.Screen name="Lotus" component={Lotus} />
           <Stack.Screen name="Resize" component={Resize} />
           <Stack.Screen name="Tests">
             {(props) => <Tests {...props} assets={assets} />}

@@ -78,6 +78,10 @@ export const examples = [
     title: "🌌 Particles",
   },
   {
+    screen: "Lotus",
+    title: "🪷 Lotus",
+  },
+  {
     screen: "RenderBundles",
     title: "🪐 Render Bundles",
   },
