@@ -20,6 +20,7 @@ import {
 } from "./Cube";
 import { HelloTriangle, HelloTriangleMSAA } from "./Triangle";
 import { ImageBlur } from "./ImageBlur";
+import { ImageBitmapOptionsDemo } from "./ImageBitmapOptions";
 import { RenderBundles } from "./RenderBundles";
 import { ABuffer } from "./ABuffer";
 import { OcclusionQuery } from "./OcclusionQuery";
@@ -79,6 +80,7 @@ const linking: LinkingOptions<Routes> = {
       HelloTriangle: "hello-triangle",
       HelloTriangleMSAA: "hello-triangle-msaa",
       ImageBlur: "image-blur",
+      ImageBitmapOptions: "image-bitmap-options",
       ComputeToys: "compute-toys",
       ThreeJS: "three-js",
       Tensorflow: "tensorflow",
@@ -157,6 +159,10 @@ function App() {
             component={HelloTriangleMSAA}
           />
           <Stack.Screen name="ImageBlur" component={ImageBlur} />
+          <Stack.Screen
+            name="ImageBitmapOptions"
+            component={ImageBitmapOptionsDemo}
+          />
           <Stack.Screen name="ComputeToys" component={ComputeToys} />
           <Stack.Screen name="ThreeJS" component={ThreeJS} />
           <Stack.Screen name="Tensorflow" component={Tensorflow} />

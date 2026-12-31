@@ -276,4 +276,12 @@ declare global {
     image: ArrayBuffer | ArrayBufferView,
     options?: ImageBitmapOptions,
   ): Promise<ImageBitmap>;
+  function createImageBitmap(
+    image: ArrayBuffer | ArrayBufferView,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    options?: ImageBitmapOptions,
+  ): Promise<ImageBitmap>;
 }

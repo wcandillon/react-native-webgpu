@@ -295,7 +295,9 @@ It works on a device wrapped with [`importDevice()`](/docs/getting-started/nativ
 
 ## createImageBitmap
 
-createImageBitmap mirrors its Web counterpart and also accepts a `Uint8Array` or `ArrayBuffer` as input.
+`createImageBitmap` follows the web decode API and also accepts a `Uint8Array` or `ArrayBuffer` as input.
+The crop rectangle, `resizeWidth` / `resizeHeight`, `imageOrientation: "flipY"` and `premultiplyAlpha` are applied on iOS and Android.
+`colorSpaceConversion` is still ignored, and a JPEG's EXIF orientation is not applied yet.
 
 ```tsx twoslash
 import type { RNCanvasContext } from "react-native-webgpu";
@@ -304,7 +306,11 @@ declare const device: GPUDevice;
 declare const texture: GPUTexture;
 // ---cut---
 const bytes = await fetch(url).then((r) => r.arrayBuffer());
-const bitmap = await createImageBitmap(bytes);
+const bitmap = await createImageBitmap(bytes, {
+  resizeWidth: 256,
+  resizeHeight: 256,
+  imageOrientation: "flipY",
+});
 
 device.queue.copyExternalImageToTexture(
   { source: bitmap },
@@ -313,6 +319,8 @@ device.queue.copyExternalImageToTexture(
 );
 bitmap.close();
 ```
+
+The crop-rect overload works too: `createImageBitmap(bytes, sx, sy, sw, sh)`.
 
 ## getPreferredHighBitDepthCanvasFormat
 
