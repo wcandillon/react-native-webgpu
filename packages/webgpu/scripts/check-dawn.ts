@@ -30,16 +30,6 @@ if (!existsSync(join(root, "cpp/dawn/include/webgpu/webgpu.h"))) {
 
 const dawnWorkarounds = [
   {
-    marker: "DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE",
-    commit: "1716e88cc9e58398fab5d4473f7f2e858667b677",
-    files: ["cpp/rnwgpu/SurfaceRegistry.h", "cpp/rnwgpu/api/GPUDevice.cpp"],
-    // Android: device.destroy() before the native view is dropped crashed in
-    // SwapChain::DetachFromSurfaceImpl (Vulkan FencedDeleter of the dead
-    // device). Verify with the "Device Destroy Before Detach" diagnostic in
-    // the example app.
-    upstream: "Dawn CL pending (see the workaround comment in the files)",
-  },
-  {
     // Not a workaround: an internal Dawn header absent from the public headers.
     // The functions it declares are exported by the Dawn binaries; the header
     // has to match the Dawn the binaries were built from.

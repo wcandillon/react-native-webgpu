@@ -95,7 +95,6 @@ public:
     // Drop the Dawn objects before releasing the native surfaces they borrow.
     _surface = nullptr;
 #if defined(__ANDROID__)
-    // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
     _surfaceDevice = nullptr;
 #endif
     _pendingSurface = nullptr;
@@ -204,7 +203,6 @@ public:
       replacedReleaser = std::move(_releaser);
       _surface = std::move(_pendingSurface);
 #if defined(__ANDROID__)
-      // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
       _surfaceDevice = nullptr;
 #endif
       _nativeSurface = _pendingNativeSurface;
@@ -313,7 +311,6 @@ public:
         // for it (see the constructor).
         _surface = nullptr;
 #if defined(__ANDROID__)
-        // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
         _surfaceDevice = nullptr;
 #endif
       } else {
@@ -332,23 +329,22 @@ public:
     return _config.device != nullptr;
   }
 
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
   // Called right before `device` is destroyed. If the Dawn surface holds a
-  // swapchain for that device, drop the surface now, while the device is
-  // still alive, and recreate an unconfigured one for the same native window
-  // so a later configure() with another device still renders on screen.
+  // swapchain for that device, drop the surface now, under _mutex, and recreate
+  // an unconfigured one for the same native window so a later configure() with
+  // another device still renders on screen.
   //
-  // Why: on Vulkan, tearing a swapchain down (SwapChain::DetachFromSurfaceImpl)
-  // goes through the device's FencedDeleter. Dawn only tears it down when the
-  // surface is reconfigured or destroyed, and Unconfigure() is not enough (it
-  // parks the swapchain as "recycled" for the next Configure). So when the
-  // native view is dropped after device.destroy(), ~Surface dereferences the
-  // dead device (SIGSEGV, fault addr 0x20). Android only: Metal's detach does
-  // not touch the device, and this must not change behaviour there.
+  // Why: Device::Destroy detaches the swapchains of the device from their
+  // surfaces, on the thread that calls it, and Dawn does not synchronize that
+  // with the other uses of the surface (~Surface takes no device lock). A view
+  // torn down on the UI thread while JS destroys the device (three.js does so
+  // in an effect cleanup, right before the view is dropped) would have both
+  // threads detach the same swapchain. Once the surface is replaced here, Dawn
+  // finds nothing left to detach. Unconfigure() is not enough: it parks the
+  // swapchain in the surface for the next Configure.
   //
-  // Remove once the pinned Dawn contains the upstream fix; the check in
-  // scripts/check-dawn.ts fails when binaries.json selects another Dawn
-  // commit, so that decision is not forgotten.
+  // Android only, where _surfaceDevice is tracked. Can go once Dawn
+  // synchronizes the detach itself.
   void releaseSurfaceForDevice(const wgpu::Device &device) {
 #if defined(__ANDROID__)
     std::unique_lock<std::shared_mutex> lock(_mutex);
@@ -534,7 +530,6 @@ private:
         }
         _surface = nullptr;
 #if defined(__ANDROID__)
-        // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
         _surfaceDevice = nullptr;
 #endif
         // The in-flight frame (if any) rendered into the destroyed surface;
@@ -594,8 +589,8 @@ private:
         return nullptr;
       }
       configureSurfaceLocked(_config);
-      // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE: the reconfigure
-      // may have replaced the surface and failed to create a new one.
+      // The reconfigure may have replaced the surface and failed to create a
+      // new one.
       if (!_surface) {
         return nullptr;
       }
@@ -652,16 +647,13 @@ private:
     }
   }
 
-  // Every Surface::Configure goes through here. Once the
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE lines are gone, this
-  // is a plain wrapper around _surface.Configure.
+  // Every Surface::Configure goes through here, so that _surfaceDevice is
+  // always the device of the surface's swapchain.
   void configureSurfaceLocked(const wgpu::SurfaceConfiguration &config) {
 #if defined(__ANDROID__)
-    // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
     // Vulkan refuses to switch a surface to another device and keeps the old
     // swapchain attached, so a device change (device swap, recovery after a
-    // lost device, a re-run effect) is done with a fresh surface. This also
-    // tears the old swapchain down while its device is still alive.
+    // lost device, a re-run effect) is done with a fresh surface.
     if (_surfaceDevice && _surfaceDevice.Get() != config.device.Get()) {
       recreateSurfaceLocked();
       if (!_surface) {
@@ -671,20 +663,18 @@ private:
 #endif
     _surface.Configure(&config);
 #if defined(__ANDROID__)
-    // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
     _surfaceDevice = config.device;
 #endif
   }
 
   // Replace _surface with a new, unconfigured surface for the same native
   // window: after unconfigure() destroyed it (see the constructor), or on
-  // Android for DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE, where
-  // dropping the old one runs ~Surface, which detaches both the active and
-  // the recycled swapchain against their still-alive device.
+  // Android to let go of the device it was configured with: dropping the old
+  // one detaches both its active and its recycled swapchain (see
+  // configureSurfaceLocked and releaseSurfaceForDevice).
   void recreateSurfaceLocked() {
     _surface = nullptr;
 #if defined(__ANDROID__)
-    // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
     _surfaceDevice = nullptr;
 #endif
     // A frame acquired from the old surface can no longer be presented.
@@ -697,18 +687,17 @@ private:
 
   mutable std::shared_mutex _mutex;
 #if defined(__ANDROID__)
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
   // The device _surface was last configured with. Dawn keeps a swapchain for
   // that device inside the surface even after Unconfigure() (it is recycled
   // for the next Configure), so this outlives _config.device on purpose and
   // is only reset when _surface itself is dropped or replaced. Owning: Dawn
   // destroys a device when its last external reference goes away, which
-  // would leave the swapchain with a dead device just like an explicit
-  // destroy(). Declared before _surface so it is released after it.
+  // would detach the swapchain outside _mutex (see releaseSurfaceForDevice).
+  // Declared before _surface so it is released after it.
   //
   // Android only: this is an extra owning reference to the device, and on
-  // Metal (where the detach never touches the device) it would keep a
-  // device alive past its last JS reference for no reason.
+  // Metal (where a surface can switch devices) it would keep a device alive
+  // past its last JS reference.
   wgpu::Device _surfaceDevice = nullptr;
 #endif
   // Attached on-screen surface (null while offscreen).
@@ -863,7 +852,6 @@ public:
                                  /* releaseSurfaceOnUnconfigure = */ true);
   }
 
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
   // See SurfaceInfo::releaseSurfaceForDevice. Lock order is registry ->
   // SurfaceInfo, matching every other path.
   void releaseSurfacesForDevice(const wgpu::Device &device) {
@@ -930,7 +918,6 @@ private:
                         bool releaseSurfaceOnUnconfigure = false) {
     auto info = std::make_shared<SurfaceInfo>(std::move(gpu), width, height,
                                               releaseSurfaceOnUnconfigure);
-    // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
     pruneAllSurfacesLocked();
     _allSurfaces.push_back(info);
     return info;
@@ -942,7 +929,6 @@ private:
     }
   }
 
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
   void pruneAllSurfacesLocked() {
     _allSurfaces.erase(
         std::remove_if(_allSurfaces.begin(), _allSurfaces.end(),
@@ -959,7 +945,6 @@ private:
   // SurfaceInfo (see removeSurfaceInfoIfDetached). Non-owning; pruned on
   // every retire.
   std::unordered_map<int, std::weak_ptr<SurfaceInfo>> _retired;
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
   // Every live SurfaceInfo, including the ones no longer in _registry.
   // Non-owning; pruned on insert and on every device destroy.
   std::vector<std::weak_ptr<SurfaceInfo>> _allSurfaces;

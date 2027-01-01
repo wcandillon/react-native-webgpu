@@ -47,12 +47,12 @@ import {
 // three.js mode runs the reporter's scenario (renderer.dispose() in the
 // effect cleanup). Both crash the same way.
 //
-// Until the pinned Dawn carries the upstream fix, GPUDevice::destroy() works
-// around it on Android by dropping (and recreating) the Dawn surface of every
-// canvas configured with the device before destroying it, see
-// DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE in SurfaceRegistry.h.
-// This screen is the regression check for both the workaround and its
-// eventual removal.
+// Fixed in Dawn (a1af82e5e0, included in our binaries): destroying the device
+// detaches its swapchains. GPUDevice::destroy() still drops (and recreates) the
+// Dawn surface of every canvas configured with the device on Android, because
+// Dawn does not synchronize that detach with a view torn down on the UI thread,
+// see SurfaceInfo::releaseSurfaceForDevice in SurfaceRegistry.h. This screen is
+// the regression check for both.
 
 type Mode = "raw" | "three";
 
