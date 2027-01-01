@@ -4,16 +4,11 @@ import { checkImage, client, encodeImage, fixtureUrl } from "./setup";
 // ImageBitmapAlpha.spec.ts): the crop-rect overload, resizeWidth/resizeHeight,
 // imageOrientation, and colorSpaceConversion.
 //
-// The native implementation currently ignores all of these, so this suite has
-// a dual role:
-// - On the reference clients (Chrome via test:ref, dawn.node via test:node)
-//   it asserts the spec behavior. The snapshots were written by Chrome, and
-//   the node polyfill independently reproduces them (crop and flip exactly,
-//   resize within pixelmatch tolerance).
-// - On iOS and Android it asserts the current behavior: the option is ignored
-//   and the full, upright, unresized image comes through. When one of these
-//   options gets implemented natively, the corresponding case fails here and
-//   should be flipped over to the reference snapshot.
+// Crop, resize and flipY now run on every client. The snapshots were written
+// by Chrome; the node polyfill and the native path both reproduce them (crop
+// and flip exactly, resize within pixelmatch tolerance).
+// colorSpaceConversion is still browser-only, so those two cases stay skipped
+// on iOS and Android.
 const identitySnapshot = "assets/opaque-gradient.png";
 
 interface OptionsCase {
@@ -138,11 +133,132 @@ describe("createImageBitmap options", () => {
       cropRect ?? null,
       options ?? null,
     );
-    const isReference = client.OS === "web" || client.OS === "node";
-    checkImage(
-      encodeImage(result),
-      isReference ? referenceSnapshot : identitySnapshot,
+    checkImage(encodeImage(result), referenceSnapshot);
+  });
+
+  // The cases below check exact pixels: checkImage's default tolerance of 200
+  // pixels is most of an image this small. stripes.png is 64x8, opaque black
+  // with a white column every 8 pixels, so a filter that skips source pixels
+  // gives a different result from one that does not. The node polyfill only
+  // implements what the snapshots above need, so it is left out.
+  const redRow = (result: { data: number[]; width: number }) =>
+    Array.from({ length: result.width }, (_, x) => result.data[x * 4]);
+
+  it("resizeQuality pixelated repeats source pixels", async () => {
+    if (client.OS === "node") {
+      return;
+    }
+    const result = await runCase("stripes.png", null, {
+      resizeWidth: 128,
+      resizeHeight: 16,
+      resizeQuality: "pixelated",
+    });
+    expect([result.width, result.height]).toEqual([128, 16]);
+    expect(redRow(result)).toEqual(
+      Array.from({ length: 128 }, (_, x) => (x % 16 < 2 ? 255 : 0)),
     );
+  });
+
+  it("a large reduction averages the pixels it covers", async () => {
+    // The web leaves the filter to the browser.
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const result = await runCase("stripes.png", null, {
+      resizeWidth: 8,
+      resizeHeight: 1,
+    });
+    expect([result.width, result.height]).toEqual([8, 1]);
+    // One white pixel in eight.
+    expect(redRow(result)).toEqual(new Array(8).fill(32));
+  });
+
+  it("a crop outside of the image is transparent black", async () => {
+    if (client.OS === "node") {
+      return;
+    }
+    const result = await runCase("stripes.png", [-2, 0, 4, 1], null);
+    expect([result.width, result.height]).toEqual([4, 1]);
+    expect(Array.from(result.data)).toEqual([
+      0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255,
+    ]);
+  });
+
+  it("rejects invalid sizes", async () => {
+    if (client.OS === "node") {
+      return;
+    }
+    const names = await client.eval(
+      ({ url }) =>
+        fetch(url)
+          .then((response) => response.blob())
+          .then((blob) => {
+            const errorName = (decode: () => Promise<ImageBitmap>) =>
+              decode().then(
+                () => "resolved",
+                (error: Error) => error.name,
+              );
+            return Promise.all([
+              errorName(() => createImageBitmap(blob, 0, 0, 0, 4)),
+              errorName(() => createImageBitmap(blob, 0, 0, 4, 0)),
+              errorName(() => createImageBitmap(blob, { resizeWidth: 0 })),
+              errorName(() => createImageBitmap(blob, { resizeHeight: 0 })),
+              errorName(() => createImageBitmap(blob, { resizeWidth: NaN })),
+              errorName(() => createImageBitmap(blob, { resizeWidth: -1 })),
+              errorName(() =>
+                createImageBitmap(blob, { resizeHeight: 4294967296 }),
+              ),
+            ]);
+          }),
+      { url: fixtureUrl("stripes.png") },
+    );
+    expect(names).toEqual([
+      "RangeError",
+      "RangeError",
+      "InvalidStateError",
+      "InvalidStateError",
+      "TypeError",
+      "TypeError",
+      "TypeError",
+    ]);
+  });
+
+  it("rejects crops and sizes beyond the native limits", async () => {
+    // The web wraps an out of range crop instead, and has limits of its own.
+    if (client.OS !== "ios" && client.OS !== "android") {
+      return;
+    }
+    const errors = await client.eval(
+      ({ url }) =>
+        fetch(url)
+          .then((response) => response.blob())
+          .then((blob) => {
+            const failure = (decode: () => Promise<ImageBitmap>) =>
+              decode().then(
+                () => "resolved",
+                (error: Error) => `${error.name}: ${error.message}`,
+              );
+            return Promise.all([
+              failure(() => createImageBitmap(blob, Infinity, 0, 4, 4)),
+              failure(() => createImageBitmap(blob, 0, 0, 2147483648, 4)),
+              // width * height * 4 is 2^64, which wraps to 0.
+              failure(() =>
+                createImageBitmap(blob, {
+                  resizeWidth: 2147483648,
+                  resizeHeight: 2147483648,
+                }),
+              ),
+              failure(() => createImageBitmap(blob, 0, 0, 65536, 1)),
+            ]);
+          }),
+      { url: fixtureUrl("stripes.png") },
+    );
+    expect(errors).toEqual([
+      expect.stringMatching(/^TypeError: /),
+      expect.stringMatching(/^TypeError: /),
+      expect.stringContaining("is too large"),
+      expect.stringContaining("is too large"),
+    ]);
   });
 
   // colorSpaceConversion on a Display-P3 tagged PNG (generated by Chrome, so

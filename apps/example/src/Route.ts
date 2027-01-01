@@ -3,6 +3,7 @@ export type Routes = {
   HelloTriangle: undefined;
   HelloTriangleMSAA: undefined;
   ImageBlur: undefined;
+  ImageBitmapOptions: undefined;
   Cube: undefined;
   ThreeJS: undefined;
   Tensorflow: undefined;

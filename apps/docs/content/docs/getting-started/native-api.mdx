@@ -87,7 +87,8 @@ Some errors only happen on some phones: a lost device (`device.lost`), an out of
 
 This module provides a `createImageBitmap` function you can use with `copyExternalImageToTexture`.
 Resolve a bundled asset to a URI, fetch it, and decode the blob.
-In React Native `createImageBitmap` also accepts an `ArrayBuffer` as input.
+In React Native `createImageBitmap` also accepts an `ArrayBuffer` or `Uint8Array` as input. This is not part of the web API: in code shared with the web, wrap the bytes in a `Blob`.
+Crop, resize and `imageOrientation: "flipY"` are supported. For `resizeQuality`, `"pixelated"` uses nearest neighbour, and the other values all use the same smoothing filter. `colorSpaceConversion` is ignored for now, and EXIF orientation on JPEGs is not applied yet.
 
 ```tsx
 const url = Image.resolveAssetSource(require("./assets/image.png")).uri;
