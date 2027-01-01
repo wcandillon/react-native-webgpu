@@ -26,6 +26,7 @@ add_executable(
   CanvasStatsTest.cpp
   DawnBlobCacheTest.cpp
   DawnEventPumpTest.cpp
+  ImageBitmapProcessingTest.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnBlobCache.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../cpp/rnwgpu/DawnEventPump.cpp
 )

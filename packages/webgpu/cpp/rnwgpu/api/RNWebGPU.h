@@ -38,6 +38,7 @@
 
 #include "JSIConverter.h"
 #include "Promise.h"
+#include "rnwgpu/EnforceRange.h"
 #include "rnwgpu/NamedError.h"
 
 namespace rnwgpu {
@@ -255,10 +256,16 @@ public:
                            "createImageBitmap crop rect needs sx, sy, sw, sh");
       }
       processing.hasCrop = true;
-      processing.sx = static_cast<int32_t>(args[1].asNumber());
-      processing.sy = static_cast<int32_t>(args[2].asNumber());
-      processing.sw = static_cast<int32_t>(args[3].asNumber());
-      processing.sh = static_cast<int32_t>(args[4].asNumber());
+      // A failed conversion rejects the promise, as it does for any
+      // promise-returning function on the web.
+      try {
+        processing.sx = enforceRange<int32_t>(args[1].asNumber());
+        processing.sy = enforceRange<int32_t>(args[2].asNumber());
+        processing.sw = enforceRange<int32_t>(args[3].asNumber());
+        processing.sh = enforceRange<int32_t>(args[4].asNumber());
+      } catch (const RangeTypeError &error) {
+        return rejectSoon(error);
+      }
       if (processing.sw == 0 || processing.sh == 0) {
         return rejectSoon(NamedError(
             "RangeError",
@@ -297,22 +304,28 @@ public:
           throw jsi::JSError(runtime, std::string("createImageBitmap: ") +
                                           name + " must be a number");
         }
-        const double raw = value.asNumber();
-        if (!std::isfinite(raw) || raw < 0 ||
-            raw > static_cast<double>(UINT32_MAX)) {
-          throw jsi::JSError(runtime, std::string("createImageBitmap: ") +
-                                          name + " is out of range");
-        }
-        return static_cast<uint32_t>(raw);
+        return enforceRange<uint32_t>(value.asNumber());
       };
-      processing.resizeWidth = readResize("resizeWidth");
-      processing.resizeHeight = readResize("resizeHeight");
+      try {
+        processing.resizeWidth = readResize("resizeWidth");
+        processing.resizeHeight = readResize("resizeHeight");
+      } catch (const RangeTypeError &error) {
+        return rejectSoon(error);
+      }
       if ((processing.resizeWidth.has_value() && *processing.resizeWidth == 0) ||
           (processing.resizeHeight.has_value() &&
            *processing.resizeHeight == 0)) {
         return rejectSoon(NamedError(
             "InvalidStateError",
             "createImageBitmap: resizeWidth and resizeHeight must not be 0"));
+      }
+      if (options.hasProperty(runtime, "resizeQuality")) {
+        // "low", "medium" and "high" share one smoothing filter.
+        auto value = options.getProperty(runtime, "resizeQuality");
+        if (value.isString() &&
+            value.getString(runtime).utf8(runtime) == "pixelated") {
+          processing.pixelated = true;
+        }
       }
       if (options.hasProperty(runtime, "imageOrientation")) {
         auto value = options.getProperty(runtime, "imageOrientation");
