@@ -52,6 +52,9 @@ interface GPUTestingContext {
   };
   ctx: GPUCanvasContext;
   canvas: GPUOffscreenCanvas;
+  // Native app harness only: the JS offscreen constructor, which is not a
+  // global. See Offscreen.spec.ts.
+  GPUOffscreenCanvas?: typeof GPUOffscreenCanvas;
   // Native app harness only (undefined on web/node): hammers the given device
   // from a dedicated worklet runtime while the caller uses it from JS, to
   // exercise Dawn's implicit device synchronization across threads.

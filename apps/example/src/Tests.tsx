@@ -135,6 +135,7 @@ export const Tests = ({ assets: { di3D, saturn, moon } }: AssetProps) => {
               },
               ctx,
               canvas: ctx.canvas,
+              GPUOffscreenCanvas,
               views: {
                 canvas: canvasRef.current,
                 probe: findNodeHandle(probeRef.current),
