@@ -1,3 +1,13 @@
+// Bytes per pixel of the formats getImageData() can read back.
+const bytesPerPixel: Partial<Record<GPUTextureFormat, number>> = {
+  rgba8unorm: 4,
+  "rgba8unorm-srgb": 4,
+  bgra8unorm: 4,
+  "bgra8unorm-srgb": 4,
+  rgb10a2unorm: 4,
+  rgba16float: 8,
+};
+
 export class GPUOffscreenCanvas {
   width: number;
   height: number;
@@ -21,8 +31,14 @@ export class GPUOffscreenCanvas {
   getImageData() {
     const device = this.context.getDevice();
     const texture = this.context.getTexture();
+    const pixelSize = bytesPerPixel[texture.format];
+    if (pixelSize === undefined) {
+      throw new Error(
+        `getImageData() does not support the ${texture.format} format`,
+      );
+    }
     const commandEncoder = device.createCommandEncoder();
-    const bytesPerRow = this.width * 4;
+    const bytesPerRow = this.width * pixelSize;
     const buffer = device.createBuffer({
       size: bytesPerRow * this.height,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,

@@ -25,7 +25,7 @@ device.queue.submit([encoder.finish()]);
 const pixels = await canvas.getImageData(); // CPU readback
 ```
 
-`configure()` uses the `format`, `usage` and `viewFormats` you pass, including a format other than `navigator.gpu.getPreferredCanvasFormat()`. `getImageData()` copies the canvas texture into a buffer, maps it, and resolves with `{ data, width, height, format }`, where `data` holds 4 bytes per pixel, row by row, and `format` is the configured texture format. Because WebGPU copies rows in multiples of 256 bytes, the canvas `width` must be a multiple of 64.
+`configure()` uses the `format`, `usage` and `viewFormats` you pass, including a format other than `navigator.gpu.getPreferredCanvasFormat()`. `getImageData()` copies the canvas texture into a buffer, maps it, and resolves with `{ data, width, height, format }`, where `data` holds the raw bytes of the texture, row by row, and `format` is the configured texture format. That is 4 bytes per pixel, or 8 for `rgba16float` (four 16-bit floats). It supports `rgba8unorm`, `bgra8unorm` (and their `-srgb` variants), `rgb10a2unorm` and `rgba16float`, and throws for any other format. Because WebGPU copies rows in multiples of 256 bytes, the canvas `width` must be a multiple of 64.
 
 It is meant for tests, snapshots and one-off exports; to read pixels repeatedly, copy the texture into a reusable `GPUBuffer` of your own with `copyTextureToBuffer`.
 
