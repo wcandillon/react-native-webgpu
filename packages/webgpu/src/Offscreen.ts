@@ -1,12 +1,27 @@
-// Bytes per pixel of the formats getImageData() can read back.
-const bytesPerPixel: Partial<Record<GPUTextureFormat, number>> = {
-  rgba8unorm: 4,
-  "rgba8unorm-srgb": 4,
-  bgra8unorm: 4,
-  "bgra8unorm-srgb": 4,
-  rgb10a2unorm: 4,
-  rgba16float: 8,
-};
+// Draws the canvas texture as is into a target of the same size.
+const blitShader = /* wgsl */ `
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  return textureLoad(source, vec2u(position.xy), 0);
+}
+`;
+
+interface OffscreenImageData {
+  /** RGBA, 8 bits per channel, row by row from the top, without padding. */
+  data: number[];
+  width: number;
+  height: number;
+  /** @deprecated The pixels are always RGBA, whatever the canvas format. */
+  format: GPUTextureFormat;
+}
 
 export class GPUOffscreenCanvas {
   width: number;
@@ -28,40 +43,81 @@ export class GPUOffscreenCanvas {
     return null;
   }
 
-  getImageData() {
+  getImageData(): Promise<OffscreenImageData> {
     const device = this.context.getDevice();
     const texture = this.context.getTexture();
-    const pixelSize = bytesPerPixel[texture.format];
-    if (pixelSize === undefined) {
-      throw new Error(
-        `getImageData() does not support the ${texture.format} format`,
-      );
-    }
-    const commandEncoder = device.createCommandEncoder();
-    const bytesPerRow = this.width * pixelSize;
+    const { width, height } = texture;
+    const rowSize = width * 4;
+    // WebGPU copies rows in multiples of 256 bytes.
+    const bytesPerRow = Math.ceil(rowSize / 256) * 256;
+
+    device.pushErrorScope("validation");
+    // Let the GPU convert the canvas format to RGBA. Reading an sRGB format
+    // decodes it, so the target has to encode it again.
+    const format = texture.format.endsWith("-srgb")
+      ? "rgba8unorm-srgb"
+      : "rgba8unorm";
+    const target = device.createTexture({
+      size: [width, height],
+      format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
     const buffer = device.createBuffer({
-      size: bytesPerRow * this.height,
+      size: bytesPerRow * height,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
+    const module = device.createShaderModule({ code: blitShader });
+    const pipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vs" },
+      fragment: { module, entryPoint: "fs", targets: [{ format }] },
+    });
+    const bindGroup = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: texture.createView() }],
+    });
+    const commandEncoder = device.createCommandEncoder();
+    const pass = commandEncoder.beginRenderPass({
+      colorAttachments: [
+        { view: target.createView(), loadOp: "clear", storeOp: "store" },
+      ],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.draw(3);
+    pass.end();
     commandEncoder.copyTextureToBuffer(
-      { texture: texture },
-      { buffer: buffer, bytesPerRow },
-      [this.width, this.height],
+      { texture: target },
+      { buffer, bytesPerRow },
+      [width, height],
     );
     device.queue.submit([commandEncoder.finish()]);
 
-    return buffer.mapAsync(GPUMapMode.READ).then(() => {
-      const arrayBuffer = buffer.getMappedRange();
-      const uint8Array = new Uint8Array(arrayBuffer);
-      const data = Array.from(uint8Array);
-      buffer.unmap();
-      return {
-        data,
-        width: this.width,
-        height: this.height,
-        format: texture.format,
-      };
-    });
+    return Promise.all([
+      device.popErrorScope(),
+      buffer.mapAsync(GPUMapMode.READ),
+    ])
+      .then(([error]) => {
+        if (error) {
+          throw new Error(`getImageData() failed: ${error.message}`);
+        }
+        const padded = new Uint8Array(buffer.getMappedRange());
+        const pixels = new Uint8Array(rowSize * height);
+        for (let y = 0; y < height; y++) {
+          const start = y * bytesPerRow;
+          pixels.set(padded.subarray(start, start + rowSize), y * rowSize);
+        }
+        return {
+          data: Array.from(pixels),
+          width,
+          height,
+          format: "rgba8unorm" as const,
+        };
+      })
+      .finally(() => {
+        buffer.destroy();
+        target.destroy();
+      });
   }
 }
 

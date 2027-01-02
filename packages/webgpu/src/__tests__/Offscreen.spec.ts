@@ -34,50 +34,90 @@ describe("GPUOffscreenCanvas", () => {
     expect(result.texture).toBe(result.requested);
   });
 
-  it("reports the texture format from getImageData()", async () => {
+  it.each([
+    "rgba8unorm",
+    "rgba8unorm-srgb",
+    "bgra8unorm",
+    "bgra8unorm-srgb",
+    "rgb10a2unorm",
+    "rgba16float",
+  ] as const)("reads back RGBA pixels from %s", async (format) => {
     if (client.OS !== "ios" && client.OS !== "android") {
       return;
     }
-    const result = await client.eval(({ device, gpu, GPUOffscreenCanvas }) => {
-      if (!GPUOffscreenCanvas) {
-        throw new Error("GPUOffscreenCanvas is missing from the test context");
-      }
-      const canvas = new GPUOffscreenCanvas(64, 64);
-      const ctx = canvas.getContext("webgpu")!;
-      const preferred = gpu.getPreferredCanvasFormat();
-      const requested =
-        preferred === "bgra8unorm" ? "rgba8unorm" : "bgra8unorm";
-      ctx.configure({ device, format: requested });
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: ctx.getCurrentTexture().createView(),
-            clearValue: [1, 0, 0, 1],
-            loadOp: "clear",
-            storeOp: "store",
+    const result = await client.eval(
+      ({ device, GPUOffscreenCanvas, format: canvasFormat }) => {
+        if (!GPUOffscreenCanvas) {
+          throw new Error(
+            "GPUOffscreenCanvas is missing from the test context",
+          );
+        }
+        // A width whose rows are not a multiple of 256 bytes.
+        const canvas = new GPUOffscreenCanvas(3, 2);
+        const ctx = canvas.getContext("webgpu")!;
+        ctx.configure({ device, format: canvasFormat });
+        const module = device.createShaderModule({
+          code: `
+            @vertex
+            fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+              let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+              return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment
+            fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+              var colors = array<vec3f, 6>(
+                vec3f(1, 0, 0), vec3f(0, 1, 0), vec3f(0, 0, 1),
+                vec3f(1, 1, 0), vec3f(0, 1, 1), vec3f(0, 0, 0),
+              );
+              let pixel = vec2u(p.xy);
+              return vec4f(colors[pixel.y * 3 + pixel.x], 1);
+            }`,
+        });
+        const pipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module, entryPoint: "vs" },
+          fragment: {
+            module,
+            entryPoint: "fs",
+            targets: [{ format: canvasFormat }],
           },
-        ],
-      });
-      pass.end();
-      device.queue.submit([encoder.finish()]);
-      return canvas.getImageData().then((image) => {
-        ctx.unconfigure();
-        return {
-          requested,
-          format: image.format,
-          pixel: image.data.slice(0, 4),
-        };
-      });
-    });
-    expect(result.format).toBe(result.requested);
-    // A red clear is stored in the configured channel order: RGBA or BGRA.
-    expect(result.pixel).toEqual(
-      result.requested === "rgba8unorm" ? [255, 0, 0, 255] : [0, 0, 255, 255],
+        });
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: ctx.getCurrentTexture().createView(),
+              loadOp: "clear",
+              storeOp: "store",
+            },
+          ],
+        });
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+        pass.end();
+        device.queue.submit([encoder.finish()]);
+        return canvas.getImageData().then((image) => {
+          ctx.unconfigure();
+          // Not the whole image: the app displays what looks like one.
+          return { size: [image.width, image.height], data: image.data };
+        });
+      },
+      { format },
+    );
+    expect(result.size).toEqual([3, 2]);
+    expect(result.data).toEqual(
+      [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 0, 255],
+        [0, 255, 255, 255],
+        [0, 0, 0, 255],
+      ].flat(),
     );
   });
 
-  it("reads back 8 bytes per pixel from rgba16float", async () => {
+  it("keeps the encoded values of the canvas", async () => {
     if (client.OS !== "ios" && client.OS !== "android") {
       return;
     }
@@ -85,41 +125,35 @@ describe("GPUOffscreenCanvas", () => {
       if (!GPUOffscreenCanvas) {
         throw new Error("GPUOffscreenCanvas is missing from the test context");
       }
-      const canvas = new GPUOffscreenCanvas(64, 64);
-      const ctx = canvas.getContext("webgpu")!;
-      ctx.configure({ device, format: "rgba16float" });
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: ctx.getCurrentTexture().createView(),
-            clearValue: [1, 0, 0, 1],
-            loadOp: "clear",
-            storeOp: "store",
-          },
-        ],
-      });
-      pass.end();
-      device.queue.submit([encoder.finish()]);
-      return canvas.getImageData().then((image) => {
-        ctx.unconfigure();
-        return {
-          format: image.format,
-          byteLength: image.data.length,
-          firstPixel: image.data.slice(0, 8),
-          lastPixel: image.data.slice(-8),
-        };
-      });
+      const read = (format: GPUTextureFormat) => {
+        const canvas = new GPUOffscreenCanvas(1, 1);
+        const ctx = canvas.getContext("webgpu")!;
+        ctx.configure({ device, format, usage: GPUTextureUsage.COPY_DST });
+        device.queue.writeTexture(
+          { texture: ctx.getCurrentTexture() },
+          new Uint8Array([10, 100, 200, 128]),
+          { bytesPerRow: 4 },
+          [1, 1],
+        );
+        return canvas.getImageData().then((image) => {
+          ctx.unconfigure();
+          return image.data;
+        });
+      };
+      return Promise.all([
+        read("rgba8unorm"),
+        read("rgba8unorm-srgb"),
+        read("bgra8unorm"),
+      ]);
     });
-    // 1.0 is 0x3c00 as a 16-bit float, stored in little-endian order.
-    const red = [0x00, 0x3c, 0, 0, 0, 0, 0x00, 0x3c];
-    expect(result.format).toBe("rgba16float");
-    expect(result.byteLength).toBe(64 * 64 * 8);
-    expect(result.firstPixel).toEqual(red);
-    expect(result.lastPixel).toEqual(red);
+    expect(result).toEqual([
+      [10, 100, 200, 128],
+      [10, 100, 200, 128],
+      [200, 100, 10, 128],
+    ]);
   });
 
-  it("throws from getImageData() for a format it cannot read back", async () => {
+  it("rejects getImageData() for a format it cannot convert", async () => {
     if (client.OS !== "ios" && client.OS !== "android") {
       return;
     }
@@ -127,19 +161,15 @@ describe("GPUOffscreenCanvas", () => {
       if (!GPUOffscreenCanvas) {
         throw new Error("GPUOffscreenCanvas is missing from the test context");
       }
-      const canvas = new GPUOffscreenCanvas(64, 64);
+      const canvas = new GPUOffscreenCanvas(1, 1);
       const ctx = canvas.getContext("webgpu")!;
-      ctx.configure({ device, format: "r8unorm" });
-      try {
-        canvas.getImageData();
-        return "";
-      } catch (e) {
-        return (e as Error).message;
-      } finally {
-        ctx.unconfigure();
-      }
+      ctx.configure({ device, format: "rgba8uint" });
+      return canvas.getImageData().then(
+        () => "",
+        (e: Error) => e.message,
+      );
     });
-    expect(message).toContain("r8unorm");
+    expect(message).toContain("getImageData() failed");
   });
 
   it("applies usage and viewFormats from configure()", async () => {
