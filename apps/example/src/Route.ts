@@ -3,6 +3,7 @@ export type Routes = {
   HelloTriangle: undefined;
   HelloTriangleMSAA: undefined;
   ImageBlur: undefined;
+  ImageBitmapOptions: undefined;
   Cube: undefined;
   ThreeJS: undefined;
   Tensorflow: undefined;
@@ -17,6 +18,7 @@ export type Routes = {
   MNISTInference: undefined;
   ABuffer: undefined;
   Particles: undefined;
+  Lotus: undefined;
   ShadowMapping: undefined;
   DeferedRendering: undefined;
   ReversedZ: undefined;

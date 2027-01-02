@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +25,7 @@
 #include "GPUTexture.h"
 #include "GpuPurge.h"
 #include "ImageBitmap.h"
+#include "ImageBitmapProcessing.h"
 #include "NativeBufferViewRegistry.h"
 #include "NativeFrameImport.h"
 #include "PlatformContext.h"
@@ -35,6 +38,8 @@
 
 #include "JSIConverter.h"
 #include "Promise.h"
+#include "rnwgpu/EnforceRange.h"
+#include "rnwgpu/NamedError.h"
 
 namespace rnwgpu {
 
@@ -231,20 +236,53 @@ public:
     auto platformContext = _platformContext;
     auto callInvoker = _callInvoker;
 
-    // Resolve the requested alpha representation from the ImageBitmapOptions.
-    // The options bag is the second argument for createImageBitmap(source,
-    // options) and the sixth for the crop-rect overload createImageBitmap(
-    // source, sx, sy, sw, sh, options). premultiplyAlpha defaults to
-    // "default", which (like "premultiply") stores premultiplied pixels; only
-    // "none" keeps straight alpha. The other options (crop rect, resize,
-    // imageOrientation, colorSpaceConversion) are not yet implemented natively.
-    bool wantPremultiplied = true;
+    auto rejectSoon = [&runtime](NamedError error) {
+      return Promise::createPromise(
+          runtime, [error = std::move(error)](jsi::Runtime & /*runtime*/,
+                                              std::shared_ptr<Promise> promise) {
+            promise->reject(error);
+          });
+    };
+
+    // Crop lives in the 2nd-5th arguments of createImageBitmap(source, sx, sy,
+    // sw, sh, options). A zero width or height is rejected the same way the
+    // browser does, before any decoding starts.
+    ImageBitmapProcessingOptions processing;
     const jsi::Value *optionsArg = nullptr;
-    if (count >= 2 && args[1].isObject()) {
+    if (count >= 2 && args[1].isNumber()) {
+      if (count < 5 || !args[2].isNumber() || !args[3].isNumber() ||
+          !args[4].isNumber()) {
+        throw jsi::JSError(runtime,
+                           "createImageBitmap crop rect needs sx, sy, sw, sh");
+      }
+      processing.hasCrop = true;
+      // A failed conversion rejects the promise, as it does for any
+      // promise-returning function on the web.
+      try {
+        processing.sx = enforceRange<int32_t>(args[1].asNumber());
+        processing.sy = enforceRange<int32_t>(args[2].asNumber());
+        processing.sw = enforceRange<int32_t>(args[3].asNumber());
+        processing.sh = enforceRange<int32_t>(args[4].asNumber());
+      } catch (const RangeTypeError &error) {
+        return rejectSoon(error);
+      }
+      if (processing.sw == 0 || processing.sh == 0) {
+        return rejectSoon(NamedError(
+            "RangeError",
+            "createImageBitmap: crop width and height must not be 0"));
+      }
+      if (count >= 6 && args[5].isObject()) {
+        optionsArg = &args[5];
+      }
+    } else if (count >= 2 && args[1].isObject()) {
       optionsArg = &args[1];
-    } else if (count >= 6 && args[5].isObject()) {
-      optionsArg = &args[5];
     }
+
+    // premultiplyAlpha defaults to "default", which (like "premultiply")
+    // stores premultiplied pixels; only "none" keeps straight alpha.
+    // colorSpaceConversion is still ignored: native decode does not yet
+    // honour embedded colour profiles the way the browser does.
+    bool wantPremultiplied = true;
     if (optionsArg != nullptr) {
       auto options = optionsArg->getObject(runtime);
       if (options.hasProperty(runtime, "premultiplyAlpha")) {
@@ -254,11 +292,54 @@ public:
           wantPremultiplied = false;
         }
       }
+      auto readResize = [&](const char *name) -> std::optional<uint32_t> {
+        if (!options.hasProperty(runtime, name)) {
+          return std::nullopt;
+        }
+        auto value = options.getProperty(runtime, name);
+        if (value.isUndefined() || value.isNull()) {
+          return std::nullopt;
+        }
+        if (!value.isNumber()) {
+          throw jsi::JSError(runtime, std::string("createImageBitmap: ") +
+                                          name + " must be a number");
+        }
+        return enforceRange<uint32_t>(value.asNumber());
+      };
+      try {
+        processing.resizeWidth = readResize("resizeWidth");
+        processing.resizeHeight = readResize("resizeHeight");
+      } catch (const RangeTypeError &error) {
+        return rejectSoon(error);
+      }
+      if ((processing.resizeWidth.has_value() && *processing.resizeWidth == 0) ||
+          (processing.resizeHeight.has_value() &&
+           *processing.resizeHeight == 0)) {
+        return rejectSoon(NamedError(
+            "InvalidStateError",
+            "createImageBitmap: resizeWidth and resizeHeight must not be 0"));
+      }
+      if (options.hasProperty(runtime, "resizeQuality")) {
+        // "low", "medium" and "high" share one smoothing filter.
+        auto value = options.getProperty(runtime, "resizeQuality");
+        if (value.isString() &&
+            value.getString(runtime).utf8(runtime) == "pixelated") {
+          processing.pixelated = true;
+        }
+      }
+      if (options.hasProperty(runtime, "imageOrientation")) {
+        auto value = options.getProperty(runtime, "imageOrientation");
+        if (value.isString() &&
+            value.getString(runtime).utf8(runtime) == "flipY") {
+          processing.flipY = true;
+        }
+      }
     }
 
-    // Bring the decoded pixels into the representation requested via
-    // premultiplyAlpha before wrapping them in an ImageBitmap.
-    auto toRequestedAlpha = [wantPremultiplied](ImageData &imageData) {
+    // Crop, resize and flip run on the decoded pixels first. Alpha conversion
+    // stays last, which is the order the HTML spec uses.
+    auto finishBitmap = [processing, wantPremultiplied](ImageData &imageData) {
+      applyImageBitmapOptions(imageData, processing);
       if (imageData.premultiplied != wantPremultiplied) {
         convertAlpha(imageData.data.data(), imageData.data.size(),
                      imageData.premultiplied, wantPremultiplied);
@@ -294,15 +375,14 @@ public:
         std::vector<uint8_t> dataCopy(data.begin(), data.end());
 
         return Promise::createPromise(
-            runtime, [platformContext, callInvoker, toRequestedAlpha,
+            runtime, [platformContext, callInvoker, finishBitmap,
                       dataCopy = std::move(dataCopy)](
                          jsi::Runtime & /*runtime*/,
                          std::shared_ptr<Promise> promise) mutable {
               platformContext->createImageBitmapFromDataAsync(
                   dataCopy,
-                  [callInvoker, promise,
-                   toRequestedAlpha](ImageData imageData) {
-                    toRequestedAlpha(imageData);
+                  [callInvoker, promise, finishBitmap](ImageData imageData) {
+                    finishBitmap(imageData);
                     auto imageBitmap = std::make_shared<ImageBitmap>(imageData);
                     callInvoker->invokeAsync([promise, imageBitmap]() {
                       promise->resolve(
@@ -327,12 +407,12 @@ public:
 
     return Promise::createPromise(
         runtime,
-        [platformContext, callInvoker, toRequestedAlpha, blobId, offset,
+        [platformContext, callInvoker, finishBitmap, blobId, offset,
          size](jsi::Runtime & /*runtime*/, std::shared_ptr<Promise> promise) {
           platformContext->createImageBitmapAsync(
               blobId, offset, size,
-              [callInvoker, promise, toRequestedAlpha](ImageData imageData) {
-                toRequestedAlpha(imageData);
+              [callInvoker, promise, finishBitmap](ImageData imageData) {
+                finishBitmap(imageData);
                 auto imageBitmap = std::make_shared<ImageBitmap>(imageData);
                 callInvoker->invokeAsync([promise, imageBitmap]() {
                   promise->resolve(

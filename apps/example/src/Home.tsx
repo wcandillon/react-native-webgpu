@@ -30,6 +30,10 @@ export const examples = [
     title: "🫧 Image Blur",
   },
   {
+    screen: "ImageBitmapOptions",
+    title: "🖼️ ImageBitmap Options",
+  },
+  {
     screen: "Reanimated",
     title: "🐎 Reanimated",
   },
@@ -76,6 +80,10 @@ export const examples = [
   {
     screen: "Particles",
     title: "🌌 Particles",
+  },
+  {
+    screen: "Lotus",
+    title: "🪷 Lotus",
   },
   {
     screen: "RenderBundles",

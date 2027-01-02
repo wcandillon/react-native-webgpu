@@ -12,6 +12,17 @@ const r3fPath = path.dirname(
 );
 const defaultConfig = getDefaultConfig(__dirname);
 
+// The examples get the Canvas of src/monitoring, which observes the one of React
+// Native WebGPU in the builds that report to Rétine (see src/monitoring/retine.ts).
+const srcPath = path.resolve(__dirname, 'src') + path.sep;
+const monitoringPath = path.resolve(__dirname, 'src/monitoring') + path.sep;
+const isMonitored = ({ originModulePath }, moduleName, platform) =>
+  process.env.CI !== 'true' &&
+  platform !== 'web' &&
+  moduleName === 'react-native-webgpu' &&
+  originModulePath.startsWith(srcPath) &&
+  !originModulePath.startsWith(monitoringPath);
+
 const customConfig = {
   watchFolders: [root],
   resolver: {
@@ -44,6 +55,12 @@ const customConfig = {
         return {
           filePath: path.resolve(r3fPath, "dist/react-three-fiber.esm.js"),
           type: "sourceFile",
+        };
+      }
+      if (isMonitored(context, moduleName, platform)) {
+        return {
+          filePath: monitoringPath + 'webgpu.ts',
+          type: 'sourceFile',
         };
       }
       // Let Metro handle other modules

@@ -9,6 +9,8 @@ import type { Routes } from "./Route";
 import { Home } from "./Home";
 import { Tests } from "./Tests";
 import { useAssets } from "./components/useAssets";
+import { navigationRef } from "./monitoring/navigation";
+import { startMonitoring } from "./monitoring/retine";
 import {
   Cube,
   TexturedCube,
@@ -18,6 +20,7 @@ import {
 } from "./Cube";
 import { HelloTriangle, HelloTriangleMSAA } from "./Triangle";
 import { ImageBlur } from "./ImageBlur";
+import { ImageBitmapOptionsDemo } from "./ImageBitmapOptions";
 import { RenderBundles } from "./RenderBundles";
 import { ABuffer } from "./ABuffer";
 import { OcclusionQuery } from "./OcclusionQuery";
@@ -27,6 +30,7 @@ import { ComputeBoids } from "./ComputeBoids";
 import { Wireframe } from "./Wireframe";
 import { Resize } from "./Resize";
 import { Particules } from "./Particles";
+import { Lotus } from "./Lotus";
 import { DeferedRendering, ShadowMapping } from "./ShadowMapping";
 import { SamplerParameters } from "./Sampler";
 import { ReversedZ } from "./ReversedZ";
@@ -64,6 +68,8 @@ import "fast-text-encoding";
 window.parent = window;
 const CI = process.env.CI === "true";
 
+startMonitoring();
+
 const Stack = createStackNavigator<Routes>();
 
 // Deep links, one path per screen.
@@ -74,6 +80,7 @@ const linking: LinkingOptions<Routes> = {
       HelloTriangle: "hello-triangle",
       HelloTriangleMSAA: "hello-triangle-msaa",
       ImageBlur: "image-blur",
+      ImageBitmapOptions: "image-bitmap-options",
       ComputeToys: "compute-toys",
       ThreeJS: "three-js",
       Tensorflow: "tensorflow",
@@ -94,6 +101,7 @@ const linking: LinkingOptions<Routes> = {
       DeferedRendering: "deferred-rendering",
       Wireframe: "wireframe",
       Particles: "particles",
+      Lotus: "lotus",
       Resize: "resize",
       Tests: "tests",
       GradientTiles: "gradient-tiles",
@@ -139,7 +147,7 @@ function App() {
   }
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <NavigationContainer linking={linking}>
+      <NavigationContainer ref={navigationRef} linking={linking}>
         <Stack.Navigator
           initialRouteName={CI ? "Tests" : "Home"}
           screenOptions={{ cardStyle: { flex: 1 } }}
@@ -151,6 +159,10 @@ function App() {
             component={HelloTriangleMSAA}
           />
           <Stack.Screen name="ImageBlur" component={ImageBlur} />
+          <Stack.Screen
+            name="ImageBitmapOptions"
+            component={ImageBitmapOptionsDemo}
+          />
           <Stack.Screen name="ComputeToys" component={ComputeToys} />
           <Stack.Screen name="ThreeJS" component={ThreeJS} />
           <Stack.Screen name="Tensorflow" component={Tensorflow} />
@@ -174,6 +186,7 @@ function App() {
           <Stack.Screen name="DeferedRendering" component={DeferedRendering} />
           <Stack.Screen name="Wireframe" component={Wireframe} />
           <Stack.Screen name="Particles" component={Particules} />
+          <Stack.Screen name="Lotus" component={Lotus} />
           <Stack.Screen name="Resize" component={Resize} />
           <Stack.Screen name="Tests">
             {(props) => <Tests {...props} assets={assets} />}
