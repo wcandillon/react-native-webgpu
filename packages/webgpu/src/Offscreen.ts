@@ -43,7 +43,7 @@ export class GPUOffscreenCanvas {
         data,
         width: this.width,
         height: this.height,
-        format: navigator.gpu.getPreferredCanvasFormat(),
+        format: texture.format,
       };
     });
   }
@@ -52,15 +52,12 @@ export class GPUOffscreenCanvas {
 class GPUOffscreenCanvasContext implements GPUCanvasContext {
   __brand = "GPUCanvasContext" as const;
 
-  private textureFormat: GPUTextureFormat;
   private texture: GPUTexture | null = null;
   private device: GPUDevice | null = null;
   private configuration: GPUCanvasConfigurationOut | null = null;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  constructor(public readonly canvas: any) {
-    this.textureFormat = navigator.gpu.getPreferredCanvasFormat();
-  }
+  constructor(public readonly canvas: any) {}
   getConfiguration(): GPUCanvasConfigurationOut | null {
     return this.configuration && { ...this.configuration };
   }
@@ -84,15 +81,23 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
   }
 
   configure(config: GPUCanvasConfiguration) {
-    // Configure the canvas context with the device and format
+    // Recreate the drawing buffer from the configuration, like a web canvas.
+    // COPY_SRC and TEXTURE_BINDING stay on so getImageData() and sampling of
+    // getCurrentTexture() keep working even when the caller only asks for the
+    // default RENDER_ATTACHMENT usage.
+    if (this.texture) {
+      this.texture.destroy();
+    }
     this.device = config.device;
     this.texture = config.device.createTexture({
       size: [this.canvas.width, this.canvas.height],
-      format: this.textureFormat,
+      format: config.format,
       usage:
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.COPY_SRC |
-        GPUTextureUsage.TEXTURE_BINDING,
+        GPUTextureUsage.TEXTURE_BINDING |
+        (config.usage ?? 0),
+      viewFormats: Array.from(config.viewFormats ?? []),
     });
     this.configuration = {
       device: config.device,
@@ -110,6 +115,8 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
     if (this.texture) {
       this.texture.destroy();
     }
+    this.texture = null;
+    this.device = null;
     this.configuration = null;
     return undefined;
   }
