@@ -164,6 +164,12 @@ void GPUQueue::copyVideoFrameToTexture(
   request.mirrored = source.mirrored.value_or(false);
   request.texture = destination.texture->get();
   request.mipLevel = coordinate(destination.mipLevel.value_or(0), "mipLevel");
+  // GPUCopyExternalImageDestInfo.colorSpace defaults to "srgb".
+  request.colorSpace =
+      destination.colorSpace.value_or(PredefinedColorSpace::Srgb) ==
+              PredefinedColorSpace::DisplayP3
+          ? "display-p3"
+          : "srgb";
   wgpu::Origin3D dstOrigin{};
   Convertor conv;
   if (!conv(dstOrigin, destination.origin)) {
@@ -238,9 +244,14 @@ void GPUQueue::copyExternalImageToTexture(
       destination->premultipliedAlpha.value_or(false);
   const bool needsAlphaConversion =
       bytesPerPixel == 4 && sourcePremultiplied != destinationPremultiplied;
+  // ImageBitmap pixels are treated as sRGB; "display-p3" converts primaries.
+  const bool destinationDisplayP3 =
+      destination->colorSpace.value_or(PredefinedColorSpace::Srgb) ==
+      PredefinedColorSpace::DisplayP3;
+  const bool needsColorConversion = bytesPerPixel == 4 && destinationDisplayP3;
 
   if (sourceOriginX != 0 || sourceOriginY != 0 || flipY ||
-      needsAlphaConversion) {
+      needsAlphaConversion || needsColorConversion) {
     uint32_t sourceRowSize = bytesPerPixel * source->source->getWidth();
     uint32_t rowSize = bytesPerPixel * sz.width;
     uint32_t totalSize = rowSize * sz.height;
@@ -257,7 +268,10 @@ void GPUQueue::copyExternalImageToTexture(
           sourceRow * sourceRowSize + sourceOriginX * bytesPerPixel;
       std::memcpy(staged.data() + row * rowSize, src + sourceOffset, rowSize);
     }
-    if (needsAlphaConversion) {
+    if (needsColorConversion) {
+      convertDestinationEncoding(staged.data(), totalSize, sourcePremultiplied,
+                                 destinationPremultiplied, true);
+    } else if (needsAlphaConversion) {
       convertAlpha(staged.data(), totalSize, sourcePremultiplied,
                    destinationPremultiplied);
     }

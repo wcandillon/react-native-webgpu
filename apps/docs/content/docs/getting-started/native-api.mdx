@@ -103,6 +103,7 @@ device.queue.copyExternalImageToTexture(
 ```
 
 See [`copyExternalImageToTexture`](https://developer.mozilla.org/en-US/docs/Web/API/GPUQueue/copyExternalImageToTexture) on MDN.
+The destination `colorSpace` defaults to `"srgb"`. Pass `"display-p3"` to encode the copied pixels for a Display-P3 texture. `createImageBitmap()` currently ignores `colorSpaceConversion`, so the bitmap bytes are treated as sRGB when that conversion runs.
 The same call also takes a [native video or camera frame](/api/gpu-device-extensions#copyexternalimagetotexture-with-a-native-frame) as its source.
 
 ## High bit depth

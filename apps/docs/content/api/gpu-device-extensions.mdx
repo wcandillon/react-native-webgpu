@@ -215,7 +215,7 @@ On Android, a YUV frame (what the video decoder and the camera produce) needs th
 
 `queue.copyExternalImageToTexture()` also accepts a [`NativeBuffer`](/api/native-buffer#nativebuffer) as its source, the way the web API accepts a `VideoFrame`.
 The frame is rendered into the destination on the GPU through an external texture, so YUV frames come out as RGB, and the non-spec `rotation` and `mirrored` options of `importExternalTexture` apply.
-The destination needs `GPUTextureUsage.RENDER_ATTACHMENT` and an `rgba8unorm`, `bgra8unorm` (or `-srgb`), `rgba16float` or `rgb10a2unorm` format; the frame can be released as soon as the call returns.
+The destination needs `GPUTextureUsage.RENDER_ATTACHMENT` and an `rgba8unorm`, `bgra8unorm` (or `-srgb`), `rgba16float` or `rgb10a2unorm` format; the frame can be released as soon as the call returns. Destination `colorSpace` is `"srgb"` by default, or `"display-p3"` to encode the copied RGB in Display-P3.
 
 ```tsx twoslash
 import type { NativeBuffer } from "react-native-webgpu";
