@@ -25,7 +25,9 @@ device.queue.submit([encoder.finish()]);
 const pixels = await canvas.getImageData(); // CPU readback
 ```
 
-`configure()` uses the `format`, `usage` and `viewFormats` you pass, including a format other than `navigator.gpu.getPreferredCanvasFormat()`. `getImageData()` copies the canvas texture into a buffer, maps it, and resolves with `{ data, width, height, format }`, where `data` holds 4 bytes per pixel, row by row, and `format` is the configured texture format. Because WebGPU copies rows in multiples of 256 bytes, the canvas `width` must be a multiple of 64.
+`getImageData()` resolves with `{ data, width, height }`, in the same RGBA layout as the Web's [`ImageData`](https://developer.mozilla.org/en-US/docs/Web/API/ImageData).
 
-It is meant for tests, snapshots and one-off exports; to read pixels repeatedly, copy the texture into a reusable `GPUBuffer` of your own with `copyTextureToBuffer`.
+To use the result on the GPU, for example to sample it in another pass, use `context.getCurrentTexture()`. The texture stays valid until the canvas is reconfigured or unconfigured.
+
+`getImageData()` is meant for tests, snapshots and one-off exports; to read pixels repeatedly, copy the texture into a reusable `GPUBuffer` of your own with `copyTextureToBuffer`.
 
