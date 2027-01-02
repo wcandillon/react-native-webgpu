@@ -342,9 +342,8 @@ void GPUDevice::destroy() {
   // The last chance to write what the pipelines added to Dawn's pipeline
   // cache: once destroyed, the device has nothing left to serialize.
   flushPipelineCache();
-  // DAWN_WORKAROUND_DEVICE_DESTROY_BEFORE_SURFACE_RELEASE
-  // Any canvas surface holding a swapchain for this device must let go of it
-  // while the device is alive (see SurfaceInfo::releaseSurfaceForDevice).
+  // Any canvas surface holding a swapchain for this device lets go of it first,
+  // under its own lock (see SurfaceInfo::releaseSurfaceForDevice).
   SurfaceRegistry::getInstance().releaseSurfacesForDevice(_instance);
   _instance.Destroy();
   notifyDeviceLost(wgpu::DeviceLostReason::Destroyed, "device was destroyed");
