@@ -5,6 +5,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -53,6 +54,8 @@ public:
     double rotation = 0;
     bool mirrored = false;
     Alpha alpha = Alpha::Opaque;
+    // GPUCopyExternalImageDestInfo.colorSpace: "srgb" or "display-p3".
+    std::optional<std::string> colorSpace;
     // The destination region.
     wgpu::Texture texture;
     uint32_t mipLevel = 0;
@@ -123,6 +126,7 @@ public:
     descriptor->label = "copyExternalImageToTexture";
     descriptor->rotation = request.rotation;
     descriptor->mirrored = request.mirrored;
+    descriptor->colorSpace = request.colorSpace;
     auto external = GPUExternalTexture::Create(device, descriptor);
 
     const Resources &resources = resourcesFor(device, format);
@@ -146,6 +150,16 @@ public:
     std::memcpy(&uniforms[4], &decodeSrgb, sizeof(decodeSrgb));
     const uint32_t alphaMode = static_cast<uint32_t>(request.alpha);
     std::memcpy(&uniforms[5], &alphaMode, sizeof(alphaMode));
+    // YUV frames already convert to the destination colorSpace while sampling.
+    // A BGRA frame is RGB already, so Display-P3 is applied in the shader.
+    const bool destinationDisplayP3 =
+        request.colorSpace.has_value() && *request.colorSpace == "display-p3";
+    const uint32_t convertDisplayP3 =
+        destinationDisplayP3 &&
+                request.frame->handle().pixelFormat != VideoPixelFormat::NV12
+            ? 1u
+            : 0u;
+    std::memcpy(&uniforms[6], &convertDisplayP3, sizeof(convertDisplayP3));
 
     wgpu::BufferDescriptor bufferDesc = {};
     bufferDesc.label = "copyExternalImageToTexture uniforms";
@@ -242,6 +256,7 @@ struct Uniforms {
   uvOffset: vec2f,
   // x: decode sRGB to linear, for an sRGB destination that re-encodes on write
   // y: alpha, 0 opaque (written as 1), 1 premultiplied as sampled, 2 straight
+  // z: convert sampled sRGB RGB into Display-P3
   flags: vec4u,
 };
 
@@ -272,6 +287,23 @@ fn srgbToLinear(c: vec3f) -> vec3f {
   return select(high, low, c <= vec3f(0.04045));
 }
 
+fn linearToSrgb(c: vec3f) -> vec3f {
+  let value = max(c, vec3f(0.0));
+  let low = value * 12.92;
+  let high = 1.055 * pow(value, vec3f(1.0 / 2.4)) - vec3f(0.055);
+  return select(high, low, value <= vec3f(0.0031308));
+}
+
+fn srgbToDisplayP3(c: vec3f) -> vec3f {
+  let linear = srgbToLinear(c);
+  let p3 = vec3f(
+    0.8225927346396333 * linear.r + 0.17753395391498755 * linear.g,
+    0.033199600522200376 * linear.r + 0.9667835234236242 * linear.g,
+    0.017085348870511323 * linear.r + 0.07239574060106226 * linear.g + 0.9103014761902454 * linear.b,
+  );
+  return linearToSrgb(p3);
+}
+
 @fragment fn fs(in: VsOut) -> @location(0) vec4f {
   // The external texture converts YUV to RGB while sampling, on every platform.
   let sampled = textureSampleBaseClampToEdge(frame, frameSampler, in.uv);
@@ -283,6 +315,9 @@ fn srgbToLinear(c: vec3f) -> vec3f {
   // Unpremultiply in the encoded domain, as the CPU path does on the bytes.
   if (u.flags.y == 2u && alpha > 0.0) {
     rgb = clamp(rgb / alpha, vec3f(0.0), vec3f(1.0));
+  }
+  if (u.flags.z == 1u) {
+    rgb = srgbToDisplayP3(rgb);
   }
   if (u.flags.x == 1u) {
     rgb = srgbToLinear(rgb);

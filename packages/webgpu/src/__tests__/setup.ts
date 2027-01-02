@@ -548,6 +548,61 @@ class NodeTestingClient implements TestingClient {
         }
       }
     };
+    const srgbEncodedToLinear = (encoded: number) =>
+      encoded <= 0.04045 ? encoded / 12.92 : ((encoded + 0.055) / 1.055) ** 2.4;
+    const linearToSrgbEncoded = (linear: number) => {
+      const value = Math.max(linear, 0);
+      return value <= 0.0031308
+        ? 12.92 * value
+        : 1.055 * value ** (1 / 2.4) - 0.055;
+    };
+    const encodeChannel = (encoded: number) =>
+      Math.round(Math.min(1, Math.max(0, encoded)) * 255);
+    const convertSrgbToDisplayP3 = (
+      data: Uint8Array | Uint8ClampedArray,
+      sourcePremultiplied: boolean,
+      destinationPremultiplied: boolean,
+    ) => {
+      for (let i = 0; i + 3 < data.length; i += 4) {
+        const alpha = data[i + 3];
+        const channels = [0, 1, 2].map((channel) => {
+          let value = data[i + channel];
+          if (sourcePremultiplied) {
+            value =
+              alpha === 0
+                ? 0
+                : Math.min(
+                    255,
+                    Math.floor((value * 255 + (alpha >> 1)) / alpha),
+                  );
+          }
+          return value / 255;
+        });
+        const lr = srgbEncodedToLinear(channels[0]);
+        const lg = srgbEncodedToLinear(channels[1]);
+        const lb = srgbEncodedToLinear(channels[2]);
+        const p3 = [
+          linearToSrgbEncoded(
+            0.8225927346396333 * lr + 0.17753395391498755 * lg,
+          ),
+          linearToSrgbEncoded(
+            0.033199600522200376 * lr + 0.9667835234236242 * lg,
+          ),
+          linearToSrgbEncoded(
+            0.017085348870511323 * lr +
+              0.07239574060106226 * lg +
+              0.9103014761902454 * lb,
+          ),
+        ];
+        for (let channel = 0; channel < 3; channel++) {
+          let value = encodeChannel(p3[channel]);
+          if (destinationPremultiplied) {
+            value = Math.floor((value * alpha + 127) / 255);
+          }
+          data[i + channel] = value;
+        }
+      }
+    };
     interface RawImage {
       data: Uint8ClampedArray;
       width: number;
@@ -731,7 +786,10 @@ class NodeTestingClient implements TestingClient {
           origin?: number[] | { x?: number; y?: number };
           flipY?: boolean;
         },
-        destination: GPUTexelCopyTextureInfo & { premultipliedAlpha?: boolean },
+        destination: GPUTexelCopyTextureInfo & {
+          premultipliedAlpha?: boolean;
+          colorSpace?: PredefinedColorSpace;
+        },
         copySize: GPUExtent3DStrict,
       ) => {
         const { data, width, height, premultiplied } = source.source;
@@ -774,7 +832,14 @@ class NodeTestingClient implements TestingClient {
         const needsConversion =
           premultiplied !== undefined &&
           premultiplied !== (destination.premultipliedAlpha === true);
-        if (originX !== 0 || originY !== 0 || flipY || needsConversion) {
+        const destinationDisplayP3 = destination.colorSpace === "display-p3";
+        if (
+          originX !== 0 ||
+          originY !== 0 ||
+          flipY ||
+          needsConversion ||
+          destinationDisplayP3
+        ) {
           rowSize = copyWidth * 4;
           const staged = new Uint8Array(rowSize * copyHeight);
           for (let row = 0; row < copyHeight; row++) {
@@ -785,7 +850,13 @@ class NodeTestingClient implements TestingClient {
               row * rowSize,
             );
           }
-          if (needsConversion) {
+          if (destinationDisplayP3) {
+            convertSrgbToDisplayP3(
+              staged,
+              premultiplied === true,
+              destination.premultipliedAlpha === true,
+            );
+          } else if (needsConversion) {
             convertAlpha(
               staged,
               premultiplied === true,

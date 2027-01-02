@@ -60,8 +60,6 @@ const DEFAULTS_IN: Record<string, string> = {
 // Defaults that no `member = value` spells, by "Dictionary.member".
 const DEFAULTS: Record<string, string> = {
   "GPUCanvasToneMapping.mode": "toneMappingMode in GPUCanvasConfiguration.h",
-  "GPUCopyExternalImageDestInfo.colorSpace":
-    "not supported: the pixels are copied as they are",
   "GPUExternalTextureDescriptor.colorSpace":
     "anything but display-p3 is srgb in NativeFrameImport.cpp",
   "GPUTextureViewDescriptor.swizzle": "nothing is chained for rgba",
