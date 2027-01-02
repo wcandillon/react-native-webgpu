@@ -27,5 +27,7 @@ const pixels = await canvas.getImageData(); // CPU readback
 
 `getImageData()` resolves with `{ data, width, height }`, in the same RGBA layout as the Web's [`ImageData`](https://developer.mozilla.org/en-US/docs/Web/API/ImageData).
 
-It is meant for tests, snapshots and one-off exports; to read pixels repeatedly, copy the texture into a reusable `GPUBuffer` of your own with `copyTextureToBuffer`.
+To use the result on the GPU, for example to sample it in another pass, use `context.getCurrentTexture()`. The texture stays valid until the canvas is reconfigured or unconfigured.
+
+`getImageData()` is meant for tests, snapshots and one-off exports; to read pixels repeatedly, copy the texture into a reusable `GPUBuffer` of your own with `copyTextureToBuffer`.
 

@@ -44,8 +44,8 @@ export class GPUOffscreenCanvas {
   }
 
   getImageData(): Promise<OffscreenImageData> {
-    const device = this.context.getDevice();
-    const texture = this.context.getTexture();
+    const texture = this.context.getCurrentTexture();
+    const { device } = this.context.getConfiguration()!;
     const { width, height } = texture;
     const rowSize = width * 4;
     // WebGPU copies rows in multiples of 256 bytes.
@@ -125,7 +125,6 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
   __brand = "GPUCanvasContext" as const;
 
   private texture: GPUTexture | null = null;
-  private device: GPUDevice | null = null;
   private configuration: GPUCanvasConfigurationOut | null = null;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,20 +137,6 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
     // Offscreen contexts have nothing to present; readback is via getImageData.
   }
 
-  getDevice() {
-    if (!this.device) {
-      throw new Error("Device is not configured.");
-    }
-    return this.device;
-  }
-
-  getTexture() {
-    if (!this.texture) {
-      throw new Error("Texture is not configured");
-    }
-    return this.texture;
-  }
-
   configure(config: GPUCanvasConfiguration) {
     // Recreate the drawing buffer from the configuration, like a web canvas.
     // COPY_SRC and TEXTURE_BINDING stay on so getImageData() and sampling of
@@ -160,7 +145,6 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
     if (this.texture) {
       this.texture.destroy();
     }
-    this.device = config.device;
     this.texture = config.device.createTexture({
       size: [this.canvas.width, this.canvas.height],
       format: config.format,
@@ -188,7 +172,6 @@ class GPUOffscreenCanvasContext implements GPUCanvasContext {
       this.texture.destroy();
     }
     this.texture = null;
-    this.device = null;
     this.configuration = null;
     return undefined;
   }
